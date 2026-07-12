@@ -44,6 +44,7 @@ from silica_assistant.ui.chat_screen import ChatScreen
 from silica_assistant.ui.profile_screen import ProfileScreen
 from silica_assistant.ui.settings_screen import SettingsScreen
 from silica_assistant.ui.guide_screen import GuideScreen
+from silica_assistant.ui.face_screen import FaceScreen
 from silica_assistant.overlay.overlay_window import OverlayWindow
 
 logger = logging.getLogger(__name__)
@@ -296,6 +297,12 @@ class MainWindow(QMainWindow):
         ]
         return "\n".join(p.strip() for p in parts if p)
 
+    def _set_expression(self, state_key: str, duration_ms: int = 5000):
+        if self.overlay_window:
+            self.overlay_window.set_state_key(state_key)
+            if duration_ms > 0:
+                QTimer.singleShot(duration_ms, lambda: self.overlay_window.set_state_key("relax"))
+
     def _check_voice_emotion(self, text: str):
         """Detect emotional content in voice input and trigger all systems."""
         lower = text.lower()
@@ -304,21 +311,25 @@ class MainWindow(QMainWindow):
             self.drive_system.trigger("praise")
             self.relationship.trigger("praise")
             self.personality.trigger("praise")
+            self._set_expression("happy")
         elif any(w in lower for w in ["bodoh", "jelek", "benci", "hate", "stupid"]):
             self.emotion_engine.trigger("insult")
             self.drive_system.trigger("insult")
             self.relationship.trigger("insult")
             self.personality.trigger("insult")
+            self._set_expression("angry")
         elif any(w in lower for w in ["maaf", "sorry"]):
             self.emotion_engine.trigger("apologize")
             self.drive_system.trigger("apologize")
             self.relationship.trigger("apologize")
             self.personality.trigger("apologize")
+            self._set_expression("blush")
         elif any(w in lower for w in ["tolong", "bantu", "help"]):
             self.emotion_engine.trigger("help")
             self.drive_system.trigger("help")
             self.relationship.trigger("help")
             self.personality.trigger("help")
+            self._set_expression("smile")
 
     def _init_llm(self):
         try:
@@ -383,12 +394,14 @@ class MainWindow(QMainWindow):
         self.nav_btn_profile = self._nav_button("Pr", "Profile")
         self.nav_btn_settings = self._nav_button("St", "Settings")
         self.nav_btn_guide = self._nav_button("Gd", "Guide")
+        self.nav_btn_face = self._nav_button("Ex", "Expressions")
 
         sidebar_layout.addWidget(self.nav_btn_home)
         sidebar_layout.addWidget(self.nav_btn_chat)
         sidebar_layout.addWidget(self.nav_btn_profile)
         sidebar_layout.addWidget(self.nav_btn_settings)
         sidebar_layout.addWidget(self.nav_btn_guide)
+        sidebar_layout.addWidget(self.nav_btn_face)
         sidebar_layout.addStretch()
 
         # Stacked widget for pages
@@ -401,12 +414,14 @@ class MainWindow(QMainWindow):
         self.profile_screen = ProfileScreen(self)
         self.settings_screen = SettingsScreen(self)
         self.guide_screen = GuideScreen(self)
+        self.face_screen = FaceScreen(self)
 
         self.stack.addWidget(self.home_screen)      # 0
         self.stack.addWidget(self.chat_screen)       # 1
         self.stack.addWidget(self.profile_screen)    # 2
         self.stack.addWidget(self.settings_screen)   # 3
         self.stack.addWidget(self.guide_screen)      # 4
+        self.stack.addWidget(self.face_screen)       # 5
 
         main_layout.addWidget(sidebar)
         main_layout.addWidget(self.stack, 1)
@@ -432,18 +447,19 @@ class MainWindow(QMainWindow):
             self.nav_btn_profile: 2,
             self.nav_btn_settings: 3,
             self.nav_btn_guide: 4,
+            self.nav_btn_face: 5,
         }
         idx = mapping.get(btn, 0)
         self._nav_to(idx)
 
     def _nav_to(self, idx: int):
         for b in [self.nav_btn_home, self.nav_btn_chat,
-                  self.nav_btn_profile, self.nav_btn_settings, self.nav_btn_guide]:
+                  self.nav_btn_profile, self.nav_btn_settings, self.nav_btn_guide, self.nav_btn_face]:
             b.setProperty("active", False)
             b.style().unpolish(b)
             b.style().polish(b)
         mapping = {0: self.nav_btn_home, 1: self.nav_btn_chat, 2: self.nav_btn_profile,
-                   3: self.nav_btn_settings, 4: self.nav_btn_guide}
+                   3: self.nav_btn_settings, 4: self.nav_btn_guide, 5: self.nav_btn_face}
         if idx in mapping:
             mapping[idx].setProperty("active", True)
             mapping[idx].style().unpolish(mapping[idx])
@@ -451,7 +467,7 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(idx)
 
     def _navigate_to(self, screen: str):
-        mapping = {"home": 0, "chat": 1, "profile": 2, "settings": 3, "guide": 4}
+        mapping = {"home": 0, "chat": 1, "profile": 2, "settings": 3, "guide": 4, "face": 5, "expressions": 5}
         idx = mapping.get(screen.lower(), 0)
         self._nav_to(idx)
 
@@ -545,6 +561,7 @@ class MainWindow(QMainWindow):
             self.relationship.trigger("refuse")
             self.emotion_engine.trigger("conflict")
             self.personality.trigger("refuse")
+            self._set_expression("angry")
             save_episode("conflict", "Yami menolak", f"Menolak perintah: {text[:50]}", -0.3)
             return
 

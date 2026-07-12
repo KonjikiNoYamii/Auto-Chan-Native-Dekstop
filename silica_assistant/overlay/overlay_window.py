@@ -39,7 +39,7 @@ class OverlayWindow(QWidget):
 
         self.expression_ctrl = WaifuExpressionController()
         self.state_mgr = WaifuStateManager()
-        self.state_mgr.current_state = WaifuState.GAME
+        self.state_mgr.current_state = WaifuState.RELAX
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint |
@@ -118,7 +118,7 @@ class OverlayWindow(QWidget):
         self.setMask(full)
 
     def _build_ui(self):
-        self._current_pixmap = self.expression_ctrl.get_pixmap("game", SIZE_GAME)
+        self._current_pixmap = self.expression_ctrl.get_pixmap("relax", SIZE_GAME)
         pix_w = self._current_pixmap.width()
         pix_h = self._current_pixmap.height()
 
@@ -209,7 +209,8 @@ class OverlayWindow(QWidget):
         if not self.isVisible():
             self._is_fading = False
             return
-        self._current_pixmap = self.expression_ctrl.get_pixmap("game", SIZE_GAME)
+        state_key = self.state_mgr.current_state.value
+        self._current_pixmap = self.expression_ctrl.get_pixmap(state_key, SIZE_GAME)
         self.char_label.setPixmap(self._current_pixmap)
         target = CHAR_OPACITY_TALK if self._bubble_active else CHAR_OPACITY
         self._fade_char_to(target, FADE_DURATION, lambda: self._finish_fade())
@@ -505,6 +506,13 @@ class OverlayWindow(QWidget):
 
     def set_state(self, state: WaifuState):
         self.state_mgr.current_state = state
+
+    def set_state_key(self, key: str):
+        try:
+            state = WaifuState(key)
+            self.set_state(state)
+        except ValueError:
+            pass
 
     def showEvent(self, event):
         super().showEvent(event)

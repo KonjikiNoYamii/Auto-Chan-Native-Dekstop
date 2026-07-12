@@ -5,14 +5,27 @@ from PySide6.QtGui import QPixmap, QImage
 ASSETS_DIR = os.path.join(os.path.dirname(__file__), "..", "assets")
 
 STATE_IMAGE_MAP = {
-    "idle":     os.path.join(ASSETS_DIR, "mybinik.png"),
-    "talk":     os.path.join(ASSETS_DIR, "mybinikmangap.png"),
-    "listen":   os.path.join(ASSETS_DIR, "mybinikmendengarkan.png"),
-    "game":     os.path.join(ASSETS_DIR, "icongamemode.png"),
-    "happy":    os.path.join(ASSETS_DIR, "yami_happy.jpg"),
-    "angry":    os.path.join(ASSETS_DIR, "yami_angry.jpg"),
-    "blush":    os.path.join(ASSETS_DIR, "yami_blush.jpg"),
-    "smile":    os.path.join(ASSETS_DIR, "yami_smile.jpg"),
+    "relax":    os.path.join(ASSETS_DIR, "icongamemode.png"),
+    "talk":     os.path.join(ASSETS_DIR, "bicara.png"),
+    "listen":   os.path.join(ASSETS_DIR, "listening.png"),
+    "happy":    os.path.join(ASSETS_DIR, "senang.png"),
+    "angry":    os.path.join(ASSETS_DIR, "marah.png"),
+    "blush":    os.path.join(ASSETS_DIR, "malu.png"),
+    "sad":      os.path.join(ASSETS_DIR, "sedih.png"),
+    "surprise": os.path.join(ASSETS_DIR, "terkejut.png"),
+    "smile":    os.path.join(ASSETS_DIR, "tersenyum.png"),
+}
+
+STATE_BUBBLE_TEXT = {
+    "relax":    "Hmph. Santai aja.",
+    "talk":     "Nih, aku bicara.",
+    "listen":   "Hmm? Ada apa?",
+    "happy":    "Hehe, senang deh~",
+    "angry":    "Jangan macam-macam!",
+    "blush":    "J-jangan bilang gitu...",
+    "sad":      "Hu... sedih.",
+    "surprise": "Eh!? Serius?!",
+    "smile":    "Hmm... lumayan.",
 }
 
 
@@ -75,10 +88,10 @@ class WaifuExpressionController:
     def _load_cropped(self, state_key: str) -> QPixmap:
         path = STATE_IMAGE_MAP.get(state_key)
         if not path or not os.path.exists(path):
-            path = STATE_IMAGE_MAP["game"]
+            path = STATE_IMAGE_MAP["relax"]
         raw = QPixmap(path)
         if raw.isNull():
-            raw = QPixmap(STATE_IMAGE_MAP["game"])
+            raw = QPixmap(STATE_IMAGE_MAP["relax"])
         if not raw.hasAlpha():
             return raw
         img = raw.toImage()
@@ -107,3 +120,6 @@ class WaifuExpressionController:
         )
         self._cache[cache_key] = scaled
         return scaled
+
+    def get_available_states(self):
+        return list(STATE_IMAGE_MAP.keys())

@@ -100,18 +100,22 @@ class ChatScreen(QWidget):
             self.main.mood_manager.add_affinity(1)
             self.main.mood_manager.update_mood(0.02)
 
-        # Emotion triggers from chat
+        # Emotion triggers from chat + expression
         if hasattr(self.main, 'emotion_engine'):
             self.main.emotion_engine.trigger("chat")
             lower = text.lower()
             if any(w in lower for w in ["terima kasih", "makasih", "thank", "keren", "good", "bagus"]):
                 self.main.emotion_engine.trigger("praise")
+                self.main._set_expression("happy")
             elif any(w in lower for w in ["bodoh", "jelek", "benci", "hate", "stupid"]):
                 self.main.emotion_engine.trigger("insult")
+                self.main._set_expression("angry")
             elif any(w in lower for w in ["maaf", "sorry"]):
                 self.main.emotion_engine.trigger("apologize")
+                self.main._set_expression("blush")
             elif any(w in lower for w in ["tolong", "bantu", "help"]):
                 self.main.emotion_engine.trigger("help")
+                self.main._set_expression("smile")
 
         # Drive triggers from chat
         if hasattr(self.main, 'drive_system'):

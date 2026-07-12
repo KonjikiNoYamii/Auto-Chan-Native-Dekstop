@@ -1,14 +1,7 @@
-"""
-WaifuStateManager - Manages transitions between waifu visual states.
-Ported from Kotlin com.silica.assistant.overlay.WaifuStateManager
-"""
-
 from silica_assistant.overlay.waifu_state import WaifuState
 
 
 class WaifuStateManager:
-    """Manages the current state of the waifu overlay character."""
-
     def __init__(self):
         self._current_state = WaifuState.RELAX
         self._listeners: list = []
@@ -33,11 +26,25 @@ class WaifuStateManager:
     def set_listen(self):
         self.current_state = WaifuState.LISTEN
 
-    def set_game(self):
-        self.current_state = WaifuState.GAME
+    def set_happy(self):
+        self.current_state = WaifuState.HAPPY
+
+    def set_angry(self):
+        self.current_state = WaifuState.ANGRY
+
+    def set_blush(self):
+        self.current_state = WaifuState.BLUSH
+
+    def set_sad(self):
+        self.current_state = WaifuState.SAD
+
+    def set_surprise(self):
+        self.current_state = WaifuState.SURPRISE
+
+    def set_smile(self):
+        self.current_state = WaifuState.SMILE
 
     def add_listener(self, callback):
-        """Add a listener that gets called on state changes."""
         self._listeners.append(callback)
 
     def _notify(self, old_state: WaifuState, new_state: WaifuState):
