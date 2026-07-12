@@ -97,6 +97,7 @@ class MainWindow(QMainWindow):
         self.overlay_window: OverlayWindow | None = None
         self._screenshot_busy = False
         self._comment_cooldown_until = 0.0
+        self._manual_express_until = 0.0
 
         # Config (load from DB first so listener gets correct wake word)
         self.config = AssistantConfig.to_dict()
@@ -305,35 +306,45 @@ class MainWindow(QMainWindow):
     def _set_expression(self, state_key: str, duration_ms: int = 5000):
         if self.overlay_window:
             self.overlay_window.set_state_key(state_key)
+            self._manual_express_until = time.time() + (duration_ms / 1000)
             if duration_ms > 0:
-                QTimer.singleShot(duration_ms, lambda: self.overlay_window.set_state_key("relax"))
+                QTimer.singleShot(duration_ms, self._reset_expression)
+
+    def _reset_expression(self):
+        self._manual_express_until = 0.0
+        if self.overlay_window:
+            self.overlay_window.set_state_key("relax")
 
     def _on_expression_tick(self):
         if not self.overlay_window or not self.overlay_window.isVisible():
             return
-        if self.overlay_window._bubble_active or self.overlay_window._is_fading:
+        if self.overlay_window._bubble_active:
+            return
+        if time.time() < self._manual_express_until:
             return
         if not hasattr(self, 'emotion_engine'):
             return
         e = self.emotion_engine.emotions
         threshold = 0.5
+        current = self.overlay_window.state_mgr.current_state.value
+        target = None
         if e.anger > threshold:
-            self.overlay_window.set_state_key("angry")
-        elif e.sadness > threshold:
-            self.overlay_window.set_state_key("sad")
-        elif e.fear > threshold:
-            self.overlay_window.set_state_key("sad")
+            target = "angry"
+        elif e.sadness > threshold or e.fear > threshold:
+            target = "sad"
         elif e.disgust > threshold:
-            self.overlay_window.set_state_key("angry")
+            target = "angry"
         elif e.surprise > threshold:
-            self.overlay_window.set_state_key("surprise")
+            target = "surprise"
         elif e.joy > threshold:
-            self.overlay_window.set_state_key("happy")
+            target = "happy"
         elif e.trust > threshold:
-            self.overlay_window.set_state_key("smile")
+            target = "smile"
         else:
-            if self.overlay_window.state_mgr.current_state.value not in ("relax", "talk", "listen"):
-                self.overlay_window.set_state_key("relax")
+            if current not in ("relax", "talk", "listen"):
+                target = "relax"
+        if target and target != current:
+            self.overlay_window.set_state_key(target)
 
     def _trigger_gift_expression(self):
         self._set_expression("surprise", 3000)
