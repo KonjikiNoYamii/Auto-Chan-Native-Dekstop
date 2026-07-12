@@ -9,7 +9,7 @@ from silica_assistant.overlay.waifu_expression_controller import WaifuExpression
 from silica_assistant.overlay.waifu_state_manager import WaifuStateManager
 
 SIZE_GAME = 200
-FADE_DURATION = 180
+FADE_DURATION = 120
 CHAR_OPACITY = 0.40
 CHAR_OPACITY_TALK = 1.0
 CHAR_OPACITY_IDLE = 0.08
@@ -196,14 +196,18 @@ class OverlayWindow(QWidget):
         self._opacity_effect.setOpacity(value)
 
     def _update_expression(self):
-        if self._is_fading or not self.isVisible():
+        if not self.isVisible():
             return
         effective_state = self.state_mgr.current_state
         if effective_state == self._last_state:
             return
         self._last_state = effective_state
-        self._is_fading = True
-        self._fade_char_to(0, FADE_DURATION, self._on_fade_out_complete)
+        state_key = effective_state.value
+        self._current_pixmap = self.expression_ctrl.get_pixmap(state_key, SIZE_GAME)
+        self.char_label.setPixmap(self._current_pixmap)
+        target = CHAR_OPACITY_TALK if self._bubble_active or state_key == "listen" else CHAR_OPACITY
+        self._set_char_opacity(target)
+        self._apply_mask()
 
     def _on_fade_out_complete(self):
         if not self.isVisible():
@@ -297,14 +301,15 @@ class OverlayWindow(QWidget):
         QApplication.processEvents()
         result = self.main.voice_manager.listen_once(timeout=5)
         if result:
-            self.show_bubble(f"{result}")
             self.state_mgr.set_talk()
+            self.show_bubble(f"{result}")
             if self.main.command_manager:
                 self.main.command_manager.execute(result, from_voice=True)
             QTimer.singleShot(2000, lambda: self.state_mgr.set_relax())
         else:
+            self.state_mgr.set_relax()
             self.show_bubble("Hmph, aku nggak denger apa-apa...")
-            QTimer.singleShot(2000, lambda: self.state_mgr.set_relax())
+            QTimer.singleShot(2000, lambda: self._hide_bubble)
 
     def _on_double_tap(self):
         self._reset_idle()
