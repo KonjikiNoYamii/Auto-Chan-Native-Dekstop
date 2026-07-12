@@ -290,7 +290,28 @@ class OverlayWindow(QWidget):
         else:
             self.state_mgr.set_relax()
             self.show_bubble("Hmph, aku nggak denger apa-apa...")
-            QTimer.singleShot(2000, lambda: self._hide_bubble)
+            QTimer.singleShot(2000, self._on_listen_timeout)
+
+    def _on_listen_timeout(self):
+        self._hide_bubble()
+        self.state_mgr.set_listen()
+        self.main.play_sound("pop")
+        QTimer.singleShot(0, self._retry_listen)
+
+    def _retry_listen(self):
+        if not self.main or not self.main.voice_manager:
+            return
+        result = self.main.voice_manager.listen_once(timeout=5)
+        if result:
+            self.state_mgr.set_talk()
+            self.show_bubble(f"{result}")
+            if self.main.command_manager:
+                self.main.command_manager.execute(result, from_voice=True)
+            QTimer.singleShot(2000, lambda: self.state_mgr.set_relax())
+        else:
+            self.state_mgr.set_listen()
+            self.show_bubble("Hmph, aku nggak denger apa-apa...")
+            QTimer.singleShot(2000, self._on_listen_timeout)
 
     def _on_double_tap(self):
         self._reset_idle()
