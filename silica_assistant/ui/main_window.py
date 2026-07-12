@@ -6,7 +6,7 @@ from pathlib import Path
 
 from silica_assistant.database import save_episode
 
-from PySide6.QtCore import Qt, QTimer, Signal, QObject, Slot
+from PySide6.QtCore import Qt, QTimer, Signal, QObject, Slot, QPropertyAnimation, QEasingCurve, QPoint
 from PySide6.QtGui import QAction, QIcon, QFont
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -715,14 +715,69 @@ class MainWindow(QMainWindow):
         self.sound_manager.play("pop")
         self._set_cooldown(5.0)
 
+    def _parse_and_move_overlay(self, text: str) -> tuple[str, bool]:
+        """Parse #POS: tag from text, move overlay to position.
+        Returns: (clean_text, moved)
+        """
+        if not text or not self.overlay_window:
+            return text, False
+        if "#POS:" not in text:
+            return text, False
+        try:
+            pos_part, clean = text.split("|", 1)
+            pos_str = pos_part.replace("#POS:", "").strip().lower()
+            clean = clean.strip()
+            if not clean:
+                return text, False
+            self._move_overlay_to_position(pos_str)
+            return clean, True
+        except Exception:
+            return text, False
+
+    def _move_overlay_to_position(self, pos_str: str):
+        """Move overlay to screen position based on position string."""
+        if not self.overlay_window:
+            return
+        # Screen dimensions
+        screen = QApplication.primaryScreen().geometry()
+        sw, sh = screen.width(), screen.height()
+        ow, oh = self.overlay_window.width(), self.overlay_window.height()
+        
+        # Position mapping (normalized 0-1)
+        pos_map = {
+            "kiri": (0.05, 0.5),
+            "kanan": (0.85, 0.5),
+            "tengah": (0.5, 0.5),
+            "atas": (0.5, 0.1),
+            "bawah": (0.5, 0.8),
+            "kiri atas": (0.05, 0.1),
+            "kanan atas": (0.85, 0.1),
+            "kiri bawah": (0.05, 0.8),
+            "kanan bawah": (0.85, 0.8),
+        }
+        
+        # Find best match
+        best = None
+        for key, (nx, ny) in pos_map.items():
+            if key in pos_str:
+                best = (nx, ny)
+                break
+        
+        if best:
+            nx, ny = best
+            x = int(nx * (sw - ow))
+            y = int(ny * (sh - oh))
+            self.overlay_window.move_overlay(x, y)
+
     def _on_overlay_bubble(self, text: str):
         text = self._shorten(text)
         if not self.overlay_window:
             self._toggle_overlay(True)
         if self.overlay_window:
             self.overlay_window.show()
-            self._apply_reply_expression(text)
-            self.overlay_window.show_bubble(text)
+            clean_text, moved = self._parse_and_move_overlay(text)
+            self._apply_reply_expression(clean_text)
+            self.overlay_window.show_bubble(clean_text)
             self._set_cooldown(5.0)
         else:
             self.signals.bubble.emit(text)
@@ -804,15 +859,23 @@ class MainWindow(QMainWindow):
                 self.overlay_window.show_bubble("Mmm...")
                 QApplication.processEvents()
 
-            reply = self.llm_client.generate_screen_comment(
-                "Desktop", "", image_base64=b64
-            )
+            # Try direct Gemini API first (faster, no proxy)
+            reply = None
+            if self.llm_client.config.get("gemini_api_key"):
+                reply = self.llm_client.generate_screen_comment_direct("", b64)
+            
+            # Fallback to regular method if direct fails or no API key
+            if not reply:
+                reply = self.llm_client.generate_screen_comment(
+                    "Desktop", "", image_base64=b64
+                )
             if reply:
                 logger.info("[TIER-1] berhasil: %s", reply[:80])
                 self.signals.bubble.emit(reply)
                 if self.overlay_window:
-                    self._apply_reply_expression(reply)
-                    self.overlay_window.finalize_stream(reply)
+                    clean_reply, moved = self._parse_and_move_overlay(reply)
+                    self._apply_reply_expression(clean_reply)
+                    self.overlay_window.finalize_stream(clean_reply)
                 else:
                     self.signals.overlay_bubble.emit(reply)
             else:
@@ -853,7 +916,16 @@ class MainWindow(QMainWindow):
             logger.debug("[TIER-1] window: %s | game: %s", win_info['title'], game)
             if context:
                 ctx += f" | User: {context}"
-            reply = self.llm_client.generate_game_comment(ctx, image_base64=b64)
+            
+            # Try direct Gemini API first
+            reply = None
+            if self.llm_client.config.get("gemini_api_key"):
+                reply = self.llm_client.generate_screen_comment_direct(ctx, b64)
+            
+            # Fallback to regular method
+            if not reply:
+                reply = self.llm_client.generate_game_comment(ctx, image_base64=b64)
+            
             if reply:
                 logger.info("[TIER-1] berhasil: %s", reply[:80])
                 self.signals.overlay_bubble.emit(reply)

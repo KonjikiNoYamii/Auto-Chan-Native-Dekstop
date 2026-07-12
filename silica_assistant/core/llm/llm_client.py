@@ -169,6 +169,73 @@ class LlmClient:
             logger.error(f"Gemini API request failed: {e}")
             return None
 
+    def _chat_gemini_api_direct(self, messages: list[dict], images: list[str] | None = None) -> str | None:
+        """Chat via Google Gemini API langsung — bypass fallback chain, khusus screen vision."""
+        api_key = self.config.get("gemini_api_key", "")
+        if not api_key:
+            logger.warning("Gemini API key not set for direct call")
+            return None
+        model = self.config.get("gemini_api_model", "gemini-2.0-flash")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        system_text = ""
+        user_text = ""
+        for msg in messages:
+            role = msg.get("role", "user")
+            content = msg.get("content", "")
+            if role == "system":
+                system_text += content + "\n"
+            elif role == "user":
+                user_text = content
+            elif role == "assistant":
+                user_text += f"\n(assistant: {content})"
+
+        parts = []
+        if user_text:
+            parts.append({"text": user_text})
+        if images:
+            for b64 in images:
+                parts.append({
+                    "inline_data": {
+                        "mime_type": "image/jpeg",
+                        "data": b64
+                    }
+                })
+
+        contents = [{"parts": parts}] if parts else [{"parts": [{"text": "..."}]}]
+        payload = {
+            "contents": contents,
+            "generationConfig": {
+                "temperature": self.config.get("temperature", 0.7),
+                "maxOutputTokens": self.config.get("max_tokens", 200),
+            }
+        }
+        if system_text:
+            payload["systemInstruction"] = {
+                "parts": [{"text": system_text.strip()}]
+            }
+        try:
+            timeout_sec = 120 if images else 30
+            resp = requests.post(url, json=payload, timeout=timeout_sec)
+            resp.raise_for_status()
+            data = resp.json()
+            candidates = data.get("candidates", [])
+            if candidates:
+                parts = candidates[0].get("content", {}).get("parts", [])
+                if parts:
+                    return parts[0].get("text", "").strip()
+            return None
+        except requests.exceptions.HTTPError as e:
+            if resp.status_code == 403:
+                logger.error("Gemini API direct: invalid or missing API key")
+            elif resp.status_code == 429:
+                logger.error("Gemini API direct: rate limited (60 req/min free tier)")
+            else:
+                logger.error(f"Gemini API direct error {resp.status_code}: {e}")
+            return None
+        except Exception as e:
+            logger.error(f"Gemini API direct request failed: {e}")
+            return None
+
     def _chat_openrouter(self, messages: list[dict]) -> str | None:
         """Chat via OpenRouter API."""
         api_key = self.config.get("openrouter_api_key", "")
@@ -376,6 +443,32 @@ class LlmClient:
         ]
         images = [image_base64] if image_base64 else None
         return self.chat(messages, images)
+
+    def generate_screen_comment_direct(self, context: str = "", image_base64: str | None = None) -> str | None:
+        """Generate screen comment via direct Gemini API with position tag.
+        Returns format: "#POS:position|komentar" where position is kiri/kanan/tengah/atas/bawah (or combo)."""
+        api_key = self.config.get("gemini_api_key", "")
+        if not api_key:
+            return None
+        personality = self.config.get("personality_prompt", "")
+        state = self._build_state_context()
+        system_prompt = (
+            f"{personality}\n"
+            f"{state}\n"
+            f"Sekarang kamu lagi nontonin layar user ({context or 'tidak diketahui'}). "
+            f"LIHAT BENERAN layar yang dikasih — komentarin APA YANG TERLIHAT dengan sarkasme "
+            f"natural. MAKSIMAL 1 KALIMAT! 10-12 kata. Bahasa Indonesia santai.\n"
+            f"WAJIB: Di paling awal respons, tulis posisi objek yg kamu komentari "
+            f"dengan format #POS:posisi| lalu pipa, baru komentar. "
+            f"Posisi pilih: kiri, kanan, tengah, atas, bawah, kiri atas, kanan atas, kiri bawah, kanan bawah. "
+            f"Contoh: #POS:kanan tengah|Wah damage gede banget sih~"
+        )
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": "Liat layar ini dan kasih komen sarkastik berdasarkan apa yang ada."}
+        ]
+        images = [image_base64] if image_base64 else None
+        return self._chat_gemini_api_direct(messages, images)
 
     def classify_quest_difficulty(self, task: str) -> str | None:
         """Classify a quest task difficulty using the LLM."""

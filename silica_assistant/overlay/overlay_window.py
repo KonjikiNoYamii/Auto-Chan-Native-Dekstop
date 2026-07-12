@@ -350,6 +350,73 @@ class OverlayWindow(QWidget):
         self._target_x = target_x
         self._target_y = target_y
 
+    def _move_to_position(self, position: str):
+        """Move overlay to a screen position based on position keyword.
+        position: kiri, kanan, tengah, atas, bawah, kiri atas, kanan atas, kiri bawah, kanan bawah"""
+        if not position:
+            return
+        pos = position.lower().strip()
+        
+        # Parse position keywords
+        h = "tengah"  # horizontal: kiri, kanan, tengah
+        v = "tengah"  # vertical: atas, bawah, tengah
+        if "kiri" in pos:
+            h = "kiri"
+        elif "kanan" in pos:
+            h = "kanan"
+        if "atas" in pos:
+            v = "atas"
+        elif "bawah" in pos:
+            v = "bawah"
+        
+        # Calculate target coordinates
+        margin = 20
+        if h == "kiri":
+            target_x = margin
+        elif h == "kanan":
+            target_x = self._display_w - self.width() - margin
+        else:  # tengah
+            target_x = (self._display_w - self.width()) // 2
+        
+        if v == "atas":
+            target_y = margin
+        elif v == "bawah":
+            target_y = self._display_h - self.height() - margin
+        else:  # tengah
+            target_y = (self._display_h - self.height()) // 2
+        
+        # Clamp to screen bounds
+        target_x = max(margin, min(target_x, self._display_w - self.width() - margin))
+        target_y = max(margin, min(target_y, self._display_h - self.height() - margin))
+        
+        # Animate
+        anim = QPropertyAnimation(self, b"pos")
+        anim.setDuration(300)
+        anim.setStartValue(QPoint(self.x(), self.y()))
+        anim.setEndValue(QPoint(target_x, target_y))
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.start()
+        self._move_anim = anim
+        self._target_x = target_x
+        self._target_y = target_y
+
+    def move_overlay(self, x: int, y: int):
+        """Move overlay to specific coordinates with animation."""
+        anim = QPropertyAnimation(self, b"pos")
+        anim.setDuration(300)
+        anim.setStartValue(QPoint(self.x(), self.y()))
+        anim.setEndValue(QPoint(x, y))
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.start()
+        self._move_anim = anim
+        self._target_x = x
+        self._target_y = y
+
+    def move_to_position(self, position: str):
+        """Move overlay to a screen position based on position keyword.
+        position: kiri, kanan, tengah, atas, bawah, kiri atas, kanan atas, kiri bawah, kanan bawah"""
+        self._move_to_position(position)
+
     def show_bubble(self, text: str, persistent: bool = False):
         self._ellipsis_timer.stop()
         self._thinking_active = False
