@@ -1,0 +1,819 @@
+import sys
+import time
+import threading
+import logging
+from pathlib import Path
+
+from silica_assistant.database import save_episode
+
+from PySide6.QtCore import Qt, QTimer, Signal, QObject, Slot
+from PySide6.QtGui import QAction, QIcon, QFont
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QPushButton, QStackedWidget, QLabel, QSystemTrayIcon, QMenu,
+    QFrame, QSizePolicy, QSpacerItem,
+)
+
+from silica_assistant.core.command_manager import CommandManager
+from silica_assistant.core.overlay.overlay_event_bus import OverlayEventBus
+from silica_assistant.core.llm.mood_manager import MoodManager
+from silica_assistant.core.llm.llm_client import LlmClient
+from silica_assistant.core.memory.memory_manager import MemoryManager
+from silica_assistant.core.memory.episodic_memory import EpisodicMemory
+from silica_assistant.core.memory.forgetting_curve import ForgettingCurve
+from silica_assistant.core.memory.narrative_identity import NarrativeIdentity
+from silica_assistant.core.emotion.emotion_engine import EmotionEngine
+from silica_assistant.core.emotion.personality import Personality
+from silica_assistant.core.tracker.window_tracker import WindowTracker
+from silica_assistant.core.tracker.activity_analyzer import ActivityAnalyzer
+from silica_assistant.core.tracker.theory_of_mind import TheoryOfMind
+from silica_assistant.core.tracker.ritual_recognition import RitualRecognition
+from silica_assistant.core.agency.drive_system import DriveSystem
+from silica_assistant.core.agency.inner_monologue import InnerMonologue
+from silica_assistant.core.relationship.relationship_model import RelationshipModel
+from silica_assistant.core.config.assistant_config import AssistantConfig
+from silica_assistant.core.command_history_manager import CommandHistoryManager
+from silica_assistant.core.voice.voice_manager import VoiceManager
+from silica_assistant.core.voice.streaming_listener import StreamingListener
+from silica_assistant.core.sound.sound_manager import SoundManager
+from silica_assistant.core.screen.screen_capture_service import ScreenCaptureService, get_active_window_info, known_game
+from silica_assistant.overlay.waifu_state_manager import WaifuStateManager
+from silica_assistant.overlay.waifu_expression_controller import WaifuExpressionController
+from silica_assistant.overlay.game_mode_manager import GameModeManager
+from silica_assistant.ui.chat_screen import ChatScreen
+from silica_assistant.ui.profile_screen import ProfileScreen
+from silica_assistant.ui.settings_screen import SettingsScreen
+from silica_assistant.ui.guide_screen import GuideScreen
+from silica_assistant.overlay.overlay_window import OverlayWindow
+
+logger = logging.getLogger(__name__)
+
+class SignalBridge(QObject):
+    bubble = Signal(str)
+    voice_result = Signal(str)
+    navigate = Signal(str)
+    overlay_state = Signal(bool)
+    screen_capture = Signal()
+    game_comment = Signal(str)
+    overlay_bubble = Signal(str)
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Silica Assistant Desktop")
+        self.setMinimumSize(900, 600)
+        self.resize(1100, 720)
+
+        # Core components
+        self.event_bus = OverlayEventBus()
+        self.mood_manager = MoodManager()
+        self.memory_manager = MemoryManager()
+        self.emotion_engine = EmotionEngine(mood_manager=self.mood_manager)
+        self.personality = Personality()
+        self.episodic_memory = EpisodicMemory()
+        self.forgetting_curve = ForgettingCurve()
+        self.narrative = NarrativeIdentity()
+        self.drive_system = DriveSystem()
+        self.relationship = RelationshipModel()
+        self.window_tracker = WindowTracker(get_window_fn=get_active_window_info)
+        self.activity_analyzer = ActivityAnalyzer()
+        self.theory_of_mind = TheoryOfMind()
+        self.ritual_recognition = RitualRecognition()
+        self.inner_monologue = InnerMonologue(
+            get_window_title_fn=lambda: self.window_tracker.current_title,
+            get_active_app_fn=lambda: self.window_tracker.current_app,
+        )
+        self.game_mode_manager = GameModeManager()
+        self.waifu_state = WaifuStateManager()
+        self.waifu_expressions = WaifuExpressionController()
+        self.command_history = CommandHistoryManager()
+        self.voice_manager = VoiceManager()
+        self.sound_manager = SoundManager()
+        self.llm_client = None
+        self.signals = SignalBridge()
+
+        # Overlay window
+        self.overlay_window: OverlayWindow | None = None
+        self._screenshot_busy = False
+        self._comment_cooldown_until = 0.0
+
+        # Config (load from DB first so listener gets correct wake word)
+        self.config = AssistantConfig.to_dict()
+        try:
+            from silica_assistant.database import load_config
+            db_cfg = load_config()
+            self.config.update(db_cfg)
+        except Exception:
+            pass
+
+        # Auto-load Gemini API key from native SilicaAssistant project if not set
+        if not self.config.get("gemini_api_key", ""):
+            try:
+                native_props = Path.home() / "Documents/SilicaAssistant/local.properties"
+                if native_props.exists():
+                    with open(native_props) as f:
+                        for line in f:
+                            line = line.strip()
+                            if line.startswith("GEMINI_API_KEY="):
+                                key = line.split("=", 1)[1].strip()
+                                if key:
+                                    self.config["gemini_api_key"] = key
+                                    logger.info("Auto-loaded Gemini API key from SilicaAssistant/local.properties")
+                                break
+            except Exception:
+                pass
+
+        # Streaming wake word listener (always-on mic, VAD-based)
+        self.listener = StreamingListener(wake_word=self.config.get("assistant_name", "Silica"))
+        if self.config.get("always_on_mic", "true") == "true":
+            self._start_listener()
+
+        # Command manager
+        self.command_manager = CommandManager(
+            event_bus=self.event_bus,
+            mood_manager=self.mood_manager,
+            config=self.config,
+            game_mode_manager=self.game_mode_manager,
+        )
+        self.command_manager.action_executor.overlay_service = self._get_overlay_service()
+
+        # Try init LLM
+        self._init_llm()
+
+        # Connect signals
+        self.signals.bubble.connect(self._on_bubble)
+        self.signals.voice_result.connect(self._on_voice_result)
+        self.signals.navigate.connect(self._navigate_to)
+        self.signals.overlay_state.connect(self._toggle_overlay)
+        self.signals.overlay_bubble.connect(self._on_overlay_bubble)
+        self.signals.screen_capture.connect(self._on_screen_capture_request)
+        self.signals.game_comment.connect(self._on_game_comment_request)
+        self.event_bus.on_bubble = self._on_bubble_event
+        self.event_bus.screen_capture_callback = self._on_screen_capture_request
+        self.event_bus.game_comment_callback = self._on_game_comment_request
+
+        # Load DB gamification state
+        self._load_gamification()
+
+        # Build UI
+        self._build_ui()
+
+        # System tray
+        self._setup_system_tray()
+
+        # Periodic update
+        self._update_timer = QTimer(self)
+        self._update_timer.timeout.connect(self._update_status)
+        self._update_timer.start(1000)
+
+        # Periodic auto game comment (every 90s when overlay is visible)
+        self._auto_comment_timer = QTimer(self)
+        self._auto_comment_timer.timeout.connect(self._on_auto_comment_tick)
+        self._auto_comment_timer.setInterval(90000)
+
+        # Proactive agency timer (every 5 min, AI initiates conversation)
+        self._proactive_timer = QTimer(self)
+        self._proactive_timer.timeout.connect(self._on_proactive_tick)
+        self._proactive_timer.setInterval(300000)
+        self._last_proactive_hour = -1
+
+        # Start background trackers
+        self.window_tracker.start()
+        self.activity_analyzer.start()
+        self.theory_of_mind.start()
+        self.ritual_recognition.start()
+        self.forgetting_curve.start()
+        self.inner_monologue.start()
+
+        self._apply_styles()
+
+    def _on_auto_comment_tick(self):
+        """Periodically trigger a spontaneous game comment."""
+        if not self.overlay_window or not self.overlay_window.isVisible():
+            return
+        now = time.time()
+        if now < self._comment_cooldown_until:
+            logger.debug("[COOLDOWN] auto-comment skipped (%.1fs remaining)",
+                         self._comment_cooldown_until - now)
+            return
+        self._on_game_comment_request()
+
+    def _on_proactive_tick(self):
+        """AI kadang ngomong duluan — based on drive system + inner monologue."""
+        if not self.overlay_window or not self.overlay_window.isVisible():
+            return
+        if not self.llm_client:
+            return
+        now = time.time()
+        if now < self._comment_cooldown_until:
+            return
+        if self.stack.currentIndex() == 1:
+            return
+
+        # Decay emotions, drives & personality
+        self.emotion_engine.decay()
+        self.drive_system.decay()
+        self.personality.decay()
+
+        # Check if drive system wants to initiate
+        should, reason = self.drive_system.should_initiate()
+        if not should:
+            return
+
+        # Also check inner monologue for a candidate thought
+        thought = self.inner_monologue.get_share_candidate()
+        if thought:
+            self.drive_system.trigger("chat")
+
+        def _proactive():
+            try:
+                context = self._build_proactive_context(thought)
+                reply = self.llm_client.generate_chat_response(context)
+                if reply and self.overlay_window:
+                    self._set_cooldown(5.0)
+                    self.overlay_window.show_bubble(reply)
+                    self.drive_system.trigger("chat")
+            except Exception as e:
+                logger.debug("[PROACTIVE] error: %s", e)
+
+        threading.Thread(target=_proactive, daemon=True).start()
+
+    def _build_proactive_context(self, thought: str | None = None) -> str:
+        """Build context for why AI is initiating conversation."""
+        hour = time.localtime().tm_hour
+        facts = self.memory_manager.get_facts_context() if self.memory_manager else ""
+
+        time_context = ""
+        if hour < 6:
+            time_context = "subuh, masih gelap"
+        elif hour < 10:
+            time_context = "pagi hari"
+        elif hour < 15:
+            time_context = "siang hari"
+        elif hour < 18:
+            time_context = "sore"
+        elif hour < 22:
+            time_context = "malam"
+        else:
+            time_context = "larut malam"
+
+        activity = ""
+        try:
+            from silica_assistant.core.tracker.activity_analyzer import ActivityAnalyzer
+            analyzer = ActivityAnalyzer()
+            activity = analyzer.get_activity_context()
+        except Exception:
+            pass
+
+        current_window = self.window_tracker.current_app if hasattr(self, 'window_tracker') else ""
+
+        drive_info = ""
+        if hasattr(self, 'drive_system'):
+            drive_info = f"\nDorongan saat ini:\n{self.drive_system.summary()}"
+
+        rel_info = ""
+        if hasattr(self, 'relationship'):
+            rel_rules = self.relationship.get_behavior_rules()
+            if rel_rules:
+                rel_info = f"\nHubungan dengan user:\n{rel_rules}"
+
+        thought_info = ""
+        if thought:
+            thought_info = f"\nPikiran yang terlintas: {thought}"
+
+        parts = [
+            f"Situasi: {time_context}. User lagi di depan komputer.",
+            f"Window aktif: {current_window}" if current_window else "",
+            f"\nAktivitas 2 jam terakhir:\n{activity}" if activity else "",
+            f"\nYang kamu ingat tentang user:\n{facts}" if facts else "",
+            thought_info,
+            drive_info,
+            rel_info,
+            "",
+            "Kamu Yami. Kamu merasa pengen ngomong sesuatu ke user.",
+            "Bisa nyapa, nanya kabar, ngeledek, atau ngomongin sesuatu yang kamu ingat atau lihat.",
+            "Jawab WAJAR sebagai Yami — singkat, natural, sarkastik kalo pas. Maks 1 kalimat.",
+        ]
+        return "\n".join(p.strip() for p in parts if p)
+
+    def _check_voice_emotion(self, text: str):
+        """Detect emotional content in voice input and trigger all systems."""
+        lower = text.lower()
+        if any(w in lower for w in ["terima kasih", "makasih", "thank", "keren", "good", "bagus"]):
+            self.emotion_engine.trigger("praise")
+            self.drive_system.trigger("praise")
+            self.relationship.trigger("praise")
+            self.personality.trigger("praise")
+        elif any(w in lower for w in ["bodoh", "jelek", "benci", "hate", "stupid"]):
+            self.emotion_engine.trigger("insult")
+            self.drive_system.trigger("insult")
+            self.relationship.trigger("insult")
+            self.personality.trigger("insult")
+        elif any(w in lower for w in ["maaf", "sorry"]):
+            self.emotion_engine.trigger("apologize")
+            self.drive_system.trigger("apologize")
+            self.relationship.trigger("apologize")
+            self.personality.trigger("apologize")
+        elif any(w in lower for w in ["tolong", "bantu", "help"]):
+            self.emotion_engine.trigger("help")
+            self.drive_system.trigger("help")
+            self.relationship.trigger("help")
+            self.personality.trigger("help")
+
+    def _init_llm(self):
+        try:
+            from silica_assistant.core.llm.llm_client import LlmClient
+            self.llm_client = LlmClient(
+                config=self.config, memory_manager=self.memory_manager,
+                mood_manager=self.mood_manager, emotion_engine=self.emotion_engine,
+                episodic_memory=self.episodic_memory,
+                relationship=self.relationship, drive_system=self.drive_system,
+                theory_of_mind=self.theory_of_mind,
+                ritual_recognition=self.ritual_recognition,
+                personality=self.personality,
+                narrative=self.narrative,
+            )
+            self.command_manager.llm_client = self.llm_client
+            self.memory_manager.set_llm_call_fn(self.llm_client.chat)
+        except Exception as e:
+            logger.warning(f"LLM init skipped: {e}")
+
+    def _load_gamification(self):
+        try:
+            from silica_assistant.database import load_gamification, load_achievements
+            data = load_gamification()
+            if data:
+                self.mood_manager.level = data.get("level", 1)
+                self.mood_manager.xp = data.get("xp", 0)
+                self.mood_manager.affinity = data.get("affinity", 50)
+                self.mood_manager.stamina = data.get("stamina", 1.0)
+                self.mood_manager.mood = data.get("mood", 0.5)
+            achievements = load_achievements()
+            if achievements:
+                self.mood_manager.achievements = achievements
+        except Exception as e:
+            logger.warning(f"Could not load gamification: {e}")
+
+    def _save_gamification(self):
+        try:
+            from silica_assistant.database import save_gamification
+            m = self.mood_manager
+            last_active = str(m.last_active_date) if m.last_active_date else None
+            save_gamification(m.level, m.xp, m.affinity, m.stamina, m.mood, m.daily_streak, last_active)
+        except Exception as e:
+            logger.warning(f"Could not save gamification: {e}")
+
+    def _build_ui(self):
+        central = QWidget()
+        self.setCentralWidget(central)
+        main_layout = QHBoxLayout(central)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+
+        # Sidebar
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(60)
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(4, 8, 4, 8)
+        sidebar_layout.setSpacing(4)
+
+        self.nav_btn_home = self._nav_button("Hm", "Home")
+        self.nav_btn_chat = self._nav_button("Ch", "Chat")
+        self.nav_btn_profile = self._nav_button("Pr", "Profile")
+        self.nav_btn_settings = self._nav_button("St", "Settings")
+        self.nav_btn_guide = self._nav_button("Gd", "Guide")
+
+        sidebar_layout.addWidget(self.nav_btn_home)
+        sidebar_layout.addWidget(self.nav_btn_chat)
+        sidebar_layout.addWidget(self.nav_btn_profile)
+        sidebar_layout.addWidget(self.nav_btn_settings)
+        sidebar_layout.addWidget(self.nav_btn_guide)
+        sidebar_layout.addStretch()
+
+        # Stacked widget for pages
+        self.stack = QStackedWidget()
+
+        # Create pages
+        from silica_assistant.ui.home_screen import HomeScreen
+        self.home_screen = HomeScreen(self)
+        self.chat_screen = ChatScreen(self)
+        self.profile_screen = ProfileScreen(self)
+        self.settings_screen = SettingsScreen(self)
+        self.guide_screen = GuideScreen(self)
+
+        self.stack.addWidget(self.home_screen)      # 0
+        self.stack.addWidget(self.chat_screen)       # 1
+        self.stack.addWidget(self.profile_screen)    # 2
+        self.stack.addWidget(self.settings_screen)   # 3
+        self.stack.addWidget(self.guide_screen)      # 4
+
+        main_layout.addWidget(sidebar)
+        main_layout.addWidget(self.stack, 1)
+
+        self._nav_to(0)
+        self.nav_btn_home.setProperty("active", True)
+        self.nav_btn_home.style().unpolish(self.nav_btn_home)
+        self.nav_btn_home.style().polish(self.nav_btn_home)
+
+    def _nav_button(self, icon_text: str, tooltip: str) -> QPushButton:
+        btn = QPushButton(icon_text)
+        btn.setToolTip(tooltip)
+        btn.setFixedSize(48, 48)
+        btn.setObjectName("navButton")
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.clicked.connect(lambda: self._on_nav_click(btn))
+        return btn
+
+    def _on_nav_click(self, btn: QPushButton):
+        mapping = {
+            self.nav_btn_home: 0,
+            self.nav_btn_chat: 1,
+            self.nav_btn_profile: 2,
+            self.nav_btn_settings: 3,
+            self.nav_btn_guide: 4,
+        }
+        idx = mapping.get(btn, 0)
+        self._nav_to(idx)
+
+    def _nav_to(self, idx: int):
+        for b in [self.nav_btn_home, self.nav_btn_chat,
+                  self.nav_btn_profile, self.nav_btn_settings, self.nav_btn_guide]:
+            b.setProperty("active", False)
+            b.style().unpolish(b)
+            b.style().polish(b)
+        mapping = {0: self.nav_btn_home, 1: self.nav_btn_chat, 2: self.nav_btn_profile,
+                   3: self.nav_btn_settings, 4: self.nav_btn_guide}
+        if idx in mapping:
+            mapping[idx].setProperty("active", True)
+            mapping[idx].style().unpolish(mapping[idx])
+            mapping[idx].style().polish(mapping[idx])
+        self.stack.setCurrentIndex(idx)
+
+    def _navigate_to(self, screen: str):
+        mapping = {"home": 0, "chat": 1, "profile": 2, "settings": 3, "guide": 4}
+        idx = mapping.get(screen.lower(), 0)
+        self._nav_to(idx)
+
+    def _on_bubble_event(self, message: str):
+        self.signals.bubble.emit(message)
+
+    def _start_listener(self):
+        self.listener.wake_word = self.config.get("assistant_name", "Silica")
+        self.listener.start(
+            on_command=self._on_wake_command,
+            on_error=self._on_wake_error,
+        )
+
+    def _stop_listener(self):
+        self.listener.stop()
+
+    def toggle_listener(self, enable: bool):
+        if enable:
+            self._start_listener()
+        else:
+            self._stop_listener()
+
+    @Slot()
+    def _on_screen_capture_request(self):
+        """Handle screen_info command: capture screen -> LLM -> bubble."""
+        threading.Thread(target=self._do_screen_comment, daemon=True).start()
+
+    @Slot(str)
+    def _on_game_comment_request(self, context: str = ""):
+        """Handle game_comment command: capture screen -> LLM -> bubble."""
+        threading.Thread(target=self._do_game_comment, args=(context,), daemon=True).start()
+
+    def _set_cooldown(self, seconds: float = 5.0):
+        """Block auto-comments and overlay output for N seconds."""
+        self._comment_cooldown_until = time.time() + seconds
+
+    def _shorten(self, text: str, max_chars: int = 130) -> str:
+        if len(text) <= max_chars:
+            return text
+        return text[:max_chars].rsplit(' ', 1)[0] + '...'
+
+    def _on_bubble(self, message: str):
+        """Handle bubble message from signal."""
+        self.home_screen.add_bubble(message)
+        self.sound_manager.play("pop")
+        self._set_cooldown(5.0)
+
+    def _on_overlay_bubble(self, text: str):
+        text = self._shorten(text)
+        if not self.overlay_window:
+            self._toggle_overlay(True)
+        if self.overlay_window:
+            self.overlay_window.show()
+            self.overlay_window.show_bubble(text)
+            self._set_cooldown(5.0)
+        else:
+            self.signals.bubble.emit(text)
+
+    def _should_refuse(self, text: str) -> str | None:
+        """Check if Yami should refuse based on emotional state + relationship + drives."""
+        command_keywords = ["buka", "matikan", "stop", "jalan", "tutup", "bantu", "kerjakan"]
+        if not any(kw in text.lower() for kw in command_keywords):
+            return None
+
+        if hasattr(self, 'relationship') and self.relationship.trust < 25:
+            return "Hmph. Lagi males. (\u30fc\u03c9\u30fc)"
+
+        if hasattr(self, 'emotion_engine'):
+            anger = self.emotion_engine.emotions.anger
+            disgust = self.emotion_engine.emotions.disgust
+            if anger > 0.6:
+                return "Jangan suruh-suruh. Aku bukan pembantumu. (\u256f\u00b0\u25a1\u00b0\uff09\u256f"
+            if disgust > 0.5:
+                return "Ew, no. (\uff9f\u0414\uff9f)"
+
+        if hasattr(self, 'drive_system') and self.drive_system.drives.get("autonomy", 0) > 70:
+            return "Aku mau diem dulu. Jangan ganggu. (\u0ca0\u76ca\u0ca0)"
+
+        return None
+
+    def _on_voice_result(self, text: str):
+        self.home_screen.add_bubble(f"> {text}")
+        self._set_cooldown(5.0)
+
+        # Check if Yami should refuse
+        refusal = self._should_refuse(text)
+        if refusal:
+            if self.overlay_window:
+                self.overlay_window.show_bubble(refusal)
+            self.drive_system.trigger("refuse")
+            self.relationship.trigger("refuse")
+            self.emotion_engine.trigger("conflict")
+            self.personality.trigger("refuse")
+            save_episode("conflict", "Yami menolak", f"Menolak perintah: {text[:50]}", -0.3)
+            return
+
+        self.command_manager.execute(text, from_voice=True)
+        # Extract facts from voice input
+        if self.llm_client and self.memory_manager:
+            threading.Thread(target=self.memory_manager.extract_facts, args=(text,), daemon=True).start()
+        self.emotion_engine.trigger("chat")
+        self.drive_system.trigger("chat")
+        self.relationship.trigger("chat")
+        self.personality.trigger("chat")
+        self._check_voice_emotion(text)
+
+    def _do_screen_comment(self):
+        """Take screenshot and ask LLM to describe it (screen_info command)."""
+        if self._screenshot_busy:
+            logger.debug("[TIER] screen_comment skipped: busy")
+            return
+        self._screenshot_busy = True
+        try:
+            now = time.time()
+            if now < self._comment_cooldown_until:
+                logger.debug("[COOLDOWN] screen_comment skipped (%.1fs remaining)",
+                             self._comment_cooldown_until - now)
+                return
+            logger.info("[TIER-1] screen_comment: mencoba screenshot + LLM vision")
+            if not self.llm_client:
+                logger.warning("[TIER-1] gagal: LLM tidak tersedia")
+                self.signals.bubble.emit("AI tidak tersedia")
+                return
+            b64 = ScreenCaptureService.capture_to_base64()
+            if not b64:
+                logger.warning("[TIER-1] gagal: screenshot null")
+                self.signals.bubble.emit("Gagal mengambil screenshot")
+                return
+
+            # Show thinking + stream
+            if self.overlay_window:
+                self.overlay_window.show_bubble("Mmm...")
+                QApplication.processEvents()
+
+            reply = self.llm_client.generate_screen_comment(
+                "Desktop", "", image_base64=b64
+            )
+            if reply:
+                logger.info("[TIER-1] berhasil: %s", reply[:80])
+                self.signals.bubble.emit(reply)
+                if self.overlay_window:
+                    self.overlay_window.finalize_stream(reply)
+                else:
+                    self.signals.overlay_bubble.emit(reply)
+            else:
+                logger.warning("[TIER-1] gagal: LLM return None (cookies mungkin expired?)")
+                self.signals.bubble.emit("Maaf, tidak bisa mendeskripsikan layar.")
+        except Exception as e:
+            logger.error("[TIER-1] exception: %s", e)
+        finally:
+            self._screenshot_busy = False
+
+    def _do_game_comment(self, context: str = ""):
+        """Take screenshot and ask LLM for a spontaneous game comment."""
+        if self._screenshot_busy:
+            logger.debug("[TIER] game_comment skipped: busy")
+            return
+        now = time.time()
+        if now < self._comment_cooldown_until:
+            logger.debug("[COOLDOWN] game_comment skipped (%.1fs remaining)",
+                         self._comment_cooldown_until - now)
+            return
+        self._screenshot_busy = True
+        try:
+            logger.info("[TIER-1] game_comment: mencoba screenshot + LLM vision")
+            if not self.llm_client:
+                logger.warning("[TIER-1] gagal: LLM tidak tersedia")
+                return
+            b64 = ScreenCaptureService.capture_to_base64()
+            if not b64:
+                logger.warning("[TIER-1] gagal: screenshot null")
+                return
+
+            if self.overlay_window:
+                self.signals.overlay_bubble.emit("Mmm...")
+
+            win_info = get_active_window_info()
+            game = known_game(win_info["app_class"], win_info["title"])
+            ctx = f"Game: {game}" if game else f"Window: {win_info['title']}"
+            logger.debug("[TIER-1] window: %s | game: %s", win_info['title'], game)
+            if context:
+                ctx += f" | User: {context}"
+            reply = self.llm_client.generate_game_comment(ctx, image_base64=b64)
+            if reply:
+                logger.info("[TIER-1] berhasil: %s", reply[:80])
+                self.signals.overlay_bubble.emit(reply)
+            else:
+                logger.warning("[TIER-1] gagal: LLM return None (cookies mungkin expired?)")
+                self._fallback_text_comment(win_info, context)
+        except Exception as e:
+            logger.error("[TIER-1] exception: %s", e)
+            self._fallback_text_comment(get_active_window_info(), context)
+        finally:
+            self._screenshot_busy = False
+
+    def _fallback_text_comment(self, win_info: dict | None = None, context: str = ""):
+        """Fallback Tier-2: text-only comment tanpa screenshot (lebih cepat)."""
+        if not self.llm_client:
+            return
+        if not win_info:
+            win_info = get_active_window_info()
+        game = known_game(win_info["app_class"], win_info["title"])
+        ctx = f"Game: {game}" if game else f"Window: {win_info['title']}"
+        if context:
+            ctx += f" | User: {context}"
+        logger.info("[TIER-2] fallback: text-only comment untuk %s", ctx)
+        reply = self.llm_client.generate_game_comment(ctx, image_base64=None)
+        if reply:
+            logger.info("[TIER-2] berhasil: %s", reply[:80])
+            self.signals.overlay_bubble.emit(reply)
+        else:
+            logger.warning("[TIER-2] gagal juga: LLM return None")
+
+    def _on_wake_command(self, command: str, raw_text: str):
+        if command:
+            self.signals.voice_result.emit(raw_text)
+        else:
+            self.signals.overlay_bubble.emit("Mm?")
+
+    def _on_wake_error(self, error: str):
+        logger.warning(f"Wake word listener error: {error}")
+
+    def play_sound(self, name: str):
+        self.sound_manager.play(name)
+
+    def _toggle_overlay(self, show: bool):
+        if show:
+            if not self.overlay_window:
+                self.overlay_window = OverlayWindow(self)
+                self.overlay_window.show()
+            else:
+                self.overlay_window.show()
+            self._auto_comment_timer.start()
+        else:
+            if self.overlay_window:
+                self.overlay_window.hide()
+            self._auto_comment_timer.stop()
+
+    def _get_overlay_service(self):
+        class OverlayServiceStub:
+            def __init__(self, parent):
+                self.parent = parent
+            def start(self):
+                self.parent.signals.overlay_state.emit(True)
+            def stop(self):
+                self.parent.signals.overlay_state.emit(False)
+        return OverlayServiceStub(self)
+
+    def _setup_system_tray(self):
+        self.tray_icon = QSystemTrayIcon(self)
+        self.tray_icon.setToolTip("Silica Assistant")
+        icon_path = Path(__file__).parent.parent / "assets" / "mybinik.png"
+        if icon_path.exists():
+            self.tray_icon.setIcon(QIcon(str(icon_path)))
+        tray_menu = QMenu()
+        show_action = tray_menu.addAction("Show Window")
+        show_action.triggered.connect(self.show)
+        toggle_overlay = tray_menu.addAction("Toggle Waifu")
+        toggle_overlay.triggered.connect(lambda: self.signals.overlay_state.emit(
+            self.overlay_window is None or not self.overlay_window.isVisible()
+        ))
+        tray_menu.addSeparator()
+        quit_action = tray_menu.addAction("Quit")
+        quit_action.triggered.connect(QApplication.quit)
+        self.tray_icon.setContextMenu(tray_menu)
+        self.tray_icon.activated.connect(lambda reason: self.show() if reason == QSystemTrayIcon.ActivationReason.DoubleClick else None)
+        self.tray_icon.show()
+
+    def _update_status(self):
+        if not hasattr(self, '_last_save_time'):
+            self._last_save_time = 0
+        now = time.time()
+        if now - self._last_save_time < 30:
+            return
+        self._last_save_time = now
+        self._save_gamification()
+
+    def _apply_styles(self):
+        self.setStyleSheet("""
+            QMainWindow, QWidget {
+                background-color: #0d0015;
+                color: #f0e6d0;
+            }
+            #sidebar {
+                background-color: #1a0a2e;
+                border-right: 1px solid #DAA520;
+            }
+            #navButton {
+                background-color: transparent;
+                border: none;
+                border-radius: 8px;
+                font-size: 20px;
+                padding: 4px;
+            }
+            #navButton:hover {
+                background-color: #2d1b4e;
+            }
+            #navButton[active="true"] {
+                background-color: #DAA520;
+            }
+            QPushButton {
+                background-color: #2d1b4e;
+                color: #f0e6d0;
+                border: 1px solid #DAA520;
+                border-radius: 6px;
+                padding: 8px 16px;
+                font-size: 13px;
+            }
+            QPushButton:hover {
+                background-color: #DAA520;
+                color: #0d0015;
+            }
+            QPushButton:pressed {
+                background-color: #FFD700;
+                color: #0d0015;
+            }
+            QLineEdit, QTextEdit, QPlainTextEdit {
+                background-color: #1a0a2e;
+                color: #f0e6d0;
+                border: 1px solid #DAA520;
+                border-radius: 6px;
+                padding: 8px;
+                font-size: 13px;
+            }
+            QListWidget {
+                background-color: #1a0a2e;
+                color: #f0e6d0;
+                border: 1px solid #DAA520;
+                border-radius: 6px;
+            }
+            QListWidget::item {
+                padding: 8px;
+                border-bottom: 1px solid #2d1b4e;
+            }
+            QListWidget::item:selected {
+                background-color: #DAA520;
+                color: #0d0015;
+            }
+            QScrollBar:vertical {
+                background: #1a0a2e;
+                width: 8px;
+                border-radius: 4px;
+            }
+            QScrollBar::handle:vertical {
+                background: #DAA520;
+                border-radius: 4px;
+                min-height: 30px;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+        """)
+
+    def closeEvent(self, event):
+        self._save_gamification()
+        self.listener.stop()
+        self.window_tracker.stop()
+        self.activity_analyzer.stop()
+        self.theory_of_mind.stop()
+        self.ritual_recognition.stop()
+        self.forgetting_curve.stop()
+        self.inner_monologue.stop()
+        if self.overlay_window:
+            self.overlay_window.close()
+        event.accept()
