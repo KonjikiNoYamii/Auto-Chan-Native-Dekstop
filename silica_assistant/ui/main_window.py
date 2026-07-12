@@ -762,10 +762,12 @@ class MainWindow(QMainWindow):
             else:
                 self.overlay_window.show()
             self._auto_comment_timer.start()
+            self._start_listener()
         else:
             if self.overlay_window:
                 self.overlay_window.hide()
             self._auto_comment_timer.stop()
+            self._stop_listener()
 
     def _get_overlay_service(self):
         class OverlayServiceStub:
