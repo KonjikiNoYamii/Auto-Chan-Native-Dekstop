@@ -22,7 +22,6 @@ class OverlayWindow(QWidget):
         self.main = main_window
         self._snap_enabled = True
         self._last_state: WaifuState | None = None
-        self._is_fading = False
         self._bubble_text = ""
         self._bubble_persistent = False
         self._bubble_active = False
@@ -40,6 +39,7 @@ class OverlayWindow(QWidget):
         self.expression_ctrl = WaifuExpressionController()
         self.state_mgr = WaifuStateManager()
         self.state_mgr.current_state = WaifuState.RELAX
+        self.state_mgr.add_listener(lambda old, new: self._apply_expression_now())
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint |
@@ -61,9 +61,7 @@ class OverlayWindow(QWidget):
         self._target_y = self._display_h - self.height()
         self.move(self._target_x, self._target_y)
 
-        self._expr_timer = QTimer(self)
-        self._expr_timer.timeout.connect(self._update_expression)
-        self._expr_timer.start(500)
+        # Expression langsung trigger dari state_mgr listener (lambda sudah di-register di atas)
 
         self._double_tap_timer = QTimer(self)
         self._double_tap_timer.setSingleShot(True)
@@ -195,32 +193,15 @@ class OverlayWindow(QWidget):
         self._char_opacity = value
         self._opacity_effect.setOpacity(value)
 
-    def _update_expression(self):
+    def _apply_expression_now(self):
         if not self.isVisible():
-            return
-        effective_state = self.state_mgr.current_state
-        if effective_state == self._last_state:
-            return
-        self._last_state = effective_state
-        state_key = effective_state.value
-        self._current_pixmap = self.expression_ctrl.get_pixmap(state_key, SIZE_GAME)
-        self.char_label.setPixmap(self._current_pixmap)
-        target = CHAR_OPACITY_TALK if self._bubble_active or state_key == "listen" else CHAR_OPACITY
-        self._set_char_opacity(target)
-        self._apply_mask()
-
-    def _on_fade_out_complete(self):
-        if not self.isVisible():
-            self._is_fading = False
             return
         state_key = self.state_mgr.current_state.value
         self._current_pixmap = self.expression_ctrl.get_pixmap(state_key, SIZE_GAME)
         self.char_label.setPixmap(self._current_pixmap)
-        target = CHAR_OPACITY_TALK if self._bubble_active else CHAR_OPACITY
-        self._fade_char_to(target, FADE_DURATION, lambda: self._finish_fade())
-
-    def _finish_fade(self):
-        self._is_fading = False
+        target = CHAR_OPACITY_TALK if self._bubble_active or state_key in ("listen", "talk") else CHAR_OPACITY
+        self._set_char_opacity(target)
+        self._apply_mask()
 
     def _fade_char_to(self, target_alpha: float, duration_ms: int, callback=None):
         if hasattr(self, '_char_anim') and self._char_anim:
@@ -477,8 +458,7 @@ class OverlayWindow(QWidget):
         self.bubble_label.hide()
         self.bubble_pointer.hide()
         self._apply_mask()
-        if not self._is_fading:
-            self._set_char_opacity(CHAR_OPACITY)
+        self._set_char_opacity(CHAR_OPACITY)
 
     def _show_greeting(self):
         hour = time.localtime().tm_hour
@@ -521,18 +501,15 @@ class OverlayWindow(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._expr_timer.start()
         self._last_state = None
         self._set_char_opacity(CHAR_OPACITY)
-        QTimer.singleShot(0, self._apply_mask)
+        QTimer.singleShot(0, self._apply_expression_now)
 
     def hideEvent(self, event):
         super().hideEvent(event)
-        self._expr_timer.stop()
 
     def _on_wake_status(self, active: bool):
         pass
 
     def closeEvent(self, event):
-        self._expr_timer.stop()
         super().closeEvent(event)
