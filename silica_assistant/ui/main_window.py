@@ -568,28 +568,81 @@ class MainWindow(QMainWindow):
 
     def _detect_reply_tone(self, text: str) -> str:
         lower = text.lower()
-        sad_words = ["maaf", "sorry", "gagal", "error", "sedih", "tidak bisa", "gabisa", "fail", "bug"]
-        angry_words = ["brengsek", "tolol", "bodoh", "sial", "kesal", "sebal", "marah"]
-        blush_words = ["ehehe", "hehe~", "malu", "senang", "hehehe", "~"]
-        smug_words = ["tentu", "mudah", "sudah kubilang", "kan sudah", "tuh kan", "lihatlah", "cepet"]
-        code_indicators = ["```", "def ", "function", "import ", "class ", "npm ", "pip ", "git "]
+
+        # ── blush: imut, malu, sayang, manja ──
+        blush_words = [
+            "ehehe", "hehe~", "malu", "senang", "hehehe", "~",
+            "sayang", "cinta", "iman", "imut", "lucu", "gemas",
+            "~", "maumu", "dek", "ade", "kak", "yang",
+            "please", "peluk", "cium", "love", "suami", "istri",
+            "bubu", "bub", "baebae", "baee", "bae",
+        ]
+
+        # ── sad: minta maaf, gagal, kecewa ──
+        sad_words = [
+            "maaf", "sorry", "gagal", "error", "sedih", "tidak bisa",
+            "gabisa", "fail", "bug", "kecewa", "hiks", "huft",
+            "hadeh", "nyesel", "menyesal", "alah", "alah", "sialan",
+            "kenapa sih", "kok gitu", "payah", "lemah",
+        ]
+
+        # ── angry: marah, kesel, protes ──
+        angry_words = [
+            "brengsek", "tolol", "bodoh", "sial", "kesal", "sebal",
+            "marah", "geram", "kesel", "jengkel", "mampus", "keparat",
+            "bangsat", "anjing", "babi", "ngawur", "sembarangan",
+        ]
+
+        # ── smile: pedas, PD, pamer ──
+        smug_words = [
+            "tentu", "mudah", "sudah kubilang", "kan sudah", "tuh kan",
+            "lihatlah", "cepet", "pintar", "hebat", "keren", "gimana",
+            "siapa dulu", "nih", "tuh", "nah", "gampang",
+            "masa sih", "iya dong", "tau", "tahu",
+        ]
+
+        # ── surprise: kaget, takjub ──
+        surprise_words = [
+            "astaga", "waah", "wow", "serius", "benarkah",
+            "eh", "loh", "lho", "oh", "ohh", "astagfirullah",
+            "allah", "subhanallah", "masyaallah",
+            "gila", "buset", "anjir", "wih", "wadidaw",
+        ]
+
+        # ── happy: semangat, positif ──
+        happy_words = [
+            "hore", "yeay", "yey", "yay", "mantap", "mantul",
+            "asik", "asyik", "seru", "fun", "oke", "ok",
+            "siap", "gas", "gaskeun", "lanjut", "semangat",
+            "bangga", "senang", "suka",
+        ]
+
+        code_indicators = [
+            "```", "def ", "function", "import ", "class ",
+            "npm ", "pip ", "git ", "const ", "let ", "var ",
+            "print(", "echo ", "return ", "if ", "for ", "while ",
+        ]
         code_snippets = sum(1 for c in code_indicators if c in lower)
+
+        # ── Scoring ──
         if code_snippets >= 2:
             return "blush"
-        if any(w in lower for w in sad_words):
-            return "sad"
-        if any(w in lower for w in angry_words):
-            return "angry"
-        if any(w in lower for w in blush_words):
-            return "blush"
-        if any(w in lower for w in smug_words):
-            return "smile"
+        scores = {
+            "blush": sum(1 for w in blush_words if w in lower),
+            "sad": sum(1 for w in sad_words if w in lower),
+            "angry": sum(1 for w in angry_words if w in lower),
+            "smile": sum(1 for w in smug_words if w in lower),
+            "surprise": sum(1 for w in surprise_words if w in lower),
+            "happy": sum(1 for w in happy_words if w in lower),
+        }
         if code_snippets == 1:
-            return "smile"
-        surprise_words = ["astaga", "waah", "wow", "serius", "benarkah"]
-        if any(w in lower for w in surprise_words):
-            return "surprise"
-        return "neutral"
+            scores["smile"] += 1
+        best = max(scores, key=scores.get)
+        if scores[best] == 0:
+            return "neutral"
+        return best
+
+    def _set_cooldown(self, seconds: float = 5.0):
         """Block auto-comments and overlay output for N seconds."""
         self._comment_cooldown_until = time.time() + seconds
 
