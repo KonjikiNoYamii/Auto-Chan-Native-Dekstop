@@ -32,6 +32,11 @@ Thumbs.db
 # Logs
 *.log
 
+# Changelog
+CHANGELOG.md
+
 # Test artifacts
 .pytest_cache/
 test_output/
+
+CHANGELOG.md
