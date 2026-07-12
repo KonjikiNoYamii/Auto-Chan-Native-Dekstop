@@ -317,13 +317,14 @@ class OverlayWindow(QWidget):
         self._reset_idle()
         if not self.main:
             return
-        self.state_mgr.set_listen()
+        self.state_mgr.set_surprise()
         self.show_bubble("Melihat...")
         self.main.play_sound("pop")
         if self.main.command_manager:
             from silica_assistant.core.actions.action import GameComment
             action = GameComment(context="", raw_input="komentar")
             self.main.command_manager.action_executor.execute(action)
+        QTimer.singleShot(3000, lambda: self.state_mgr.set_relax())
 
     def _on_long_press(self):
         if self._is_moving or self._long_press_triggered:
