@@ -976,7 +976,7 @@ class MainWindow(QMainWindow):
             else:
                 self.overlay_window.show()
             self._auto_comment_timer.start()
-            self._start_listener()
+            # Don't auto-start listener - let user tap to listen
         else:
             if self.overlay_window:
                 self.overlay_window.hide()
