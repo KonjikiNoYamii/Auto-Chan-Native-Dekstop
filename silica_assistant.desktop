@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Silica Assistant Desktop
+Comment=Voice-controlled desktop assistant with waifu overlay
+Exec=/home/goldendarkness/Documents/SilicaAssistantDekstop/run.sh
+Icon=/home/goldendarkness/Documents/SilicaAssistantDekstop/silica_assistant/icon.png
+Terminal=false
+Type=Application
+Categories=Utility;Accessibility;
+StartupNotify=true
