@@ -567,80 +567,73 @@ class MainWindow(QMainWindow):
         self.overlay_window.set_state_key(expr)
 
     def _detect_reply_tone(self, text: str) -> str:
+        import re
         lower = text.lower()
 
-        # ── blush: imut, malu, sayang, manja ──
-        blush_words = [
-            "ehehe", "hehe~", "malu", "senang", "hehehe", "~",
-            "sayang", "cinta", "iman", "imut", "lucu", "gemas",
-            "~", "maumu", "dek", "ade", "kak", "yang",
-            "please", "peluk", "cium", "love", "suami", "istri",
-            "bubu", "bub", "baebae", "baee", "bae",
-        ]
-
-        # ── sad: minta maaf, gagal, kecewa ──
-        sad_words = [
-            "maaf", "sorry", "gagal", "error", "sedih", "tidak bisa",
-            "gabisa", "fail", "bug", "kecewa", "hiks", "huft",
-            "hadeh", "nyesel", "menyesal", "alah", "alah", "sialan",
-            "kenapa sih", "kok gitu", "payah", "lemah",
-        ]
-
-        # ── angry: marah, kesel, protes ──
-        angry_words = [
-            "brengsek", "tolol", "bodoh", "sial", "kesal", "sebal",
-            "marah", "geram", "kesel", "jengkel", "mampus", "keparat",
-            "bangsat", "anjing", "babi", "ngawur", "sembarangan",
-        ]
-
-        # ── smile: pedas, PD, pamer ──
-        smug_words = [
-            "tentu", "mudah", "sudah kubilang", "kan sudah", "tuh kan",
-            "lihatlah", "cepet", "pintar", "hebat", "keren", "gimana",
-            "siapa dulu", "nih", "tuh", "nah", "gampang",
-            "masa sih", "iya dong", "tau", "tahu",
-        ]
-
-        # ── surprise: kaget, takjub ──
-        surprise_words = [
-            "astaga", "waah", "wow", "serius", "benarkah",
-            "eh", "loh", "lho", "oh", "ohh", "astagfirullah",
-            "allah", "subhanallah", "masyaallah",
-            "gila", "buset", "anjir", "wih", "wadidaw",
-        ]
-
-        # ── happy: semangat, positif ──
-        happy_words = [
-            "hore", "yeay", "yey", "yay", "mantap", "mantul",
-            "asik", "asyik", "seru", "fun", "oke", "ok",
-            "siap", "gas", "gaskeun", "lanjut", "semangat",
-            "bangga", "senang", "suka",
-        ]
-
-        code_indicators = [
-            "```", "def ", "function", "import ", "class ",
-            "npm ", "pip ", "git ", "const ", "let ", "var ",
-            "print(", "echo ", "return ", "if ", "for ", "while ",
-        ]
-        code_snippets = sum(1 for c in code_indicators if c in lower)
-
-        # ── Scoring ──
-        if code_snippets >= 2:
-            return "blush"
-        scores = {
-            "blush": sum(1 for w in blush_words if w in lower),
-            "sad": sum(1 for w in sad_words if w in lower),
-            "angry": sum(1 for w in angry_words if w in lower),
-            "smile": sum(1 for w in smug_words if w in lower),
-            "surprise": sum(1 for w in surprise_words if w in lower),
-            "happy": sum(1 for w in happy_words if w in lower),
+        patterns = {
+            "blush": [
+                r"\behehe\b", r"\blucu\b", r"\bgemas\b", r"\bimut\b",
+                r"\bsayang\b", r"\bcinta\b", r"\bpeluk\b", r"\bcium\b",
+                r"\blove\b", r"\bsuami\b", r"\bistri\b", r"\bbae\b",
+                r"\bbubu\b", r"\bmaumu\b", r"\bplease\b", r"\bkak\b",
+                r"\badek?\b",
+            ],
+            "sad": [
+                r"\bmaaf\w*\b", r"\bsorry\b", r"\bgagal\b", r"\berror\b",
+                r"\bsedih\b", r"\bg?abisa\b", r"\bfail\b", r"\bbug\b",
+                r"\bkecewa\b", r"\bhiks?\b", r"\bhuft?\b", r"\bhadeh\b",
+                r"\bnyesel\b", r"\bpayah\b", r"\blemah\b",
+                r"\bkok gitu\b", r"\bkenapa sih\b",
+            ],
+            "angry": [
+                r"\bbrengsek\b", r"\btolol\b", r"\bbodoh\b", r"\bsial\b",
+                r"\bkesal\b", r"\bsebal\b", r"\bmarah\b", r"\bgeram\b",
+                r"\bkesel\b", r"\bjengkel\b", r"\bmampus\b", r"\bkeparat\b",
+                r"\bbangsat\b", r"\banjing\b", r"\bbabi\b", r"\bngawur\b",
+                r"\bsembarangan\b",
+            ],
+            "smile": [
+                r"\btentu\b", r"\bmudah\b", r"\bgampang\b",
+                r"\bpintar\b", r"\bhebat\b", r"\bkeren\b",
+                r"\bsiapa dulu\b", r"\btuh kan\b", r"\bkan sudah\b",
+                r"\bmasa sih\b", r"\biya dong\b", r"\btau\b",
+                r"\bcepet\b", r"\bnih\b", r"\btuh\b", r"\bnah\b",
+            ],
+            "surprise": [
+                r"\bastaga\b", r"\bwow\b", r"\bserius\b", r"\bbenarkah\b",
+                r"\beh\b", r"\bl[ooh]+\b", r"\bastagfirullah\b",
+                r"\bgila\b", r"\bbuset\b", r"\banjir\b", r"\bwih\b",
+                r"\bwadidaw\b",
+            ],
+            "happy": [
+                r"\bhore\b", r"\bye?a?y\b", r"\bma?nt[uo][pl]\b",
+                r"\bas[yi]k\b", r"\bseru\b", r"\boke?\b",
+                r"\bsiap\b", r"\bg[ao]skeun\b", r"\blanjut\b",
+                r"\bsemangat\b", r"\bbangga\b", r"\bsenang\b",
+                r"\bsuka\b",
+            ],
         }
-        if code_snippets == 1:
+
+        scores = {emotion: 0 for emotion in patterns}
+        for emotion, pats in patterns.items():
+            for p in pats:
+                if re.search(p, lower):
+                    scores[emotion] += 1
+
+        code_pats = [r"```", r"\bdef \b", r"\bfunction\b", r"\bimport \b",
+                     r"\bclass \b", r"\bnpm\b", r"\bpip\b", r"\bgit\b",
+                     r"\bconst \b", r"\blet \b", r"\bvar \b",
+                     r"\bprint\(", r"\becho\b", r"\breturn\b",
+                     r"\bif\b", r"\bfor\b", r"\bwhile\b"]
+        code_score = sum(1 for p in code_pats if re.search(p, lower))
+
+        if code_score >= 2:
+            return "blush"
+        if code_score == 1:
             scores["smile"] += 1
+
         best = max(scores, key=scores.get)
-        if scores[best] == 0:
-            return "neutral"
-        return best
+        return "neutral" if scores[best] == 0 else best
 
     def _set_cooldown(self, seconds: float = 5.0):
         """Block auto-comments and overlay output for N seconds."""
