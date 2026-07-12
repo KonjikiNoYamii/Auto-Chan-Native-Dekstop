@@ -33,9 +33,11 @@ class FaceScreen(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
 
         grid_widget = QWidget()
+        grid_widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         grid_widget.setStyleSheet("background: transparent;")
         grid = QGridLayout(grid_widget)
         grid.setSpacing(16)
@@ -121,5 +123,5 @@ class FaceScreen(QWidget):
     def _show_expression(self, state_key: str, bubble_text: str):
         if self.main.overlay_window:
             self.main.overlay_window.set_state_key(state_key)
-            self.main.overlay_window.show_bubble(bubble_text)
-            QTimer.singleShot(5000, self.main.overlay_window._hide_bubble)
+            self.main.overlay_window.show_bubble(bubble_text, persistent=True)
+            QTimer.singleShot(8000, self.main.overlay_window._hide_bubble)

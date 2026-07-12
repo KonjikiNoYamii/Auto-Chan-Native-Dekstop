@@ -427,7 +427,7 @@ class OverlayWindow(QWidget):
         else:
             self._typewriter_timer.stop()
             if not self._bubble_persistent:
-                duration = max(5000, len(full) * 150)
+                duration = max(8000, len(full) * 200)
                 self._bubble_timer.start(duration)
 
     def set_bubble_text(self, text: str):
@@ -447,7 +447,7 @@ class OverlayWindow(QWidget):
         """Called when streaming is done — schedule hide timer."""
         self.set_bubble_text(final_text)
         if not self._bubble_persistent:
-            duration = max(5000, len(final_text) * 150)
+            duration = max(8000, len(final_text) * 200)
             self._bubble_timer.start(duration)
 
     def _reset_idle(self):
