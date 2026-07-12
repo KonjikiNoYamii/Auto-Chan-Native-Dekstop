@@ -172,6 +172,11 @@ class MainWindow(QMainWindow):
         self._auto_comment_timer.timeout.connect(self._on_auto_comment_tick)
         self._auto_comment_timer.setInterval(90000)
 
+        # Auto expression timer (every 5s, sync overlay expression with dominant emotion)
+        self._express_timer = QTimer(self)
+        self._express_timer.timeout.connect(self._on_expression_tick)
+        self._express_timer.start(5000)
+
         # Proactive agency timer (every 5 min, AI initiates conversation)
         self._proactive_timer = QTimer(self)
         self._proactive_timer.timeout.connect(self._on_proactive_tick)
@@ -303,6 +308,37 @@ class MainWindow(QMainWindow):
             if duration_ms > 0:
                 QTimer.singleShot(duration_ms, lambda: self.overlay_window.set_state_key("relax"))
 
+    def _on_expression_tick(self):
+        if not self.overlay_window or not self.overlay_window.isVisible():
+            return
+        if self.overlay_window._bubble_active or self.overlay_window._is_fading:
+            return
+        if not hasattr(self, 'emotion_engine'):
+            return
+        e = self.emotion_engine.emotions
+        threshold = 0.5
+        if e.anger > threshold:
+            self.overlay_window.set_state_key("angry")
+        elif e.sadness > threshold:
+            self.overlay_window.set_state_key("sad")
+        elif e.fear > threshold:
+            self.overlay_window.set_state_key("sad")
+        elif e.disgust > threshold:
+            self.overlay_window.set_state_key("angry")
+        elif e.surprise > threshold:
+            self.overlay_window.set_state_key("surprise")
+        elif e.joy > threshold:
+            self.overlay_window.set_state_key("happy")
+        elif e.trust > threshold:
+            self.overlay_window.set_state_key("smile")
+        else:
+            if self.overlay_window.state_mgr.current_state.value not in ("relax", "talk", "listen"):
+                self.overlay_window.set_state_key("relax")
+
+    def _trigger_gift_expression(self):
+        self._set_expression("surprise", 3000)
+        QTimer.singleShot(3000, lambda: self._set_expression("happy", 5000))
+
     def _check_voice_emotion(self, text: str):
         """Detect emotional content in voice input and trigger all systems."""
         lower = text.lower()
@@ -330,6 +366,18 @@ class MainWindow(QMainWindow):
             self.relationship.trigger("help")
             self.personality.trigger("help")
             self._set_expression("smile")
+        elif any(w in lower for w in ["gift", "hadiah", "kado"]):
+            self.emotion_engine.trigger("gift")
+            self.drive_system.trigger("gift")
+            self.relationship.trigger("gift")
+            self.personality.trigger("gift")
+            self._trigger_gift_expression()
+        elif any(w in lower for w in ["pergi", "tinggal", "cabut"]):
+            self.emotion_engine.trigger("ignore")
+            self.drive_system.trigger("ignore")
+            self.relationship.trigger("ignore")
+            self.personality.trigger("ignore")
+            self._set_expression("sad")
 
     def _init_llm(self):
         try:
@@ -476,6 +524,7 @@ class MainWindow(QMainWindow):
 
     def _start_listener(self):
         self.listener.wake_word = self.config.get("assistant_name", "Silica")
+        self._set_expression("listen", 0)
         self.listener.start(
             on_command=self._on_wake_command,
             on_error=self._on_wake_error,
@@ -720,7 +769,7 @@ class MainWindow(QMainWindow):
     def _setup_system_tray(self):
         self.tray_icon = QSystemTrayIcon(self)
         self.tray_icon.setToolTip("Silica Assistant")
-        icon_path = Path(__file__).parent.parent / "assets" / "mybinik.png"
+        icon_path = Path(__file__).parent.parent / "assets" / "icongamemode.png"
         if icon_path.exists():
             self.tray_icon.setIcon(QIcon(str(icon_path)))
         tray_menu = QMenu()

@@ -116,6 +116,12 @@ class ChatScreen(QWidget):
             elif any(w in lower for w in ["tolong", "bantu", "help"]):
                 self.main.emotion_engine.trigger("help")
                 self.main._set_expression("smile")
+            elif any(w in lower for w in ["gift", "hadiah", "kado", "hadir"]):
+                self.main.emotion_engine.trigger("gift")
+                self.main._trigger_gift_expression()
+            elif any(w in lower for w in ["pergi", "tinggal", "cabut", "keluar"]):
+                self.main.emotion_engine.trigger("ignore")
+                self.main._set_expression("sad")
 
         # Drive triggers from chat
         if hasattr(self.main, 'drive_system'):
