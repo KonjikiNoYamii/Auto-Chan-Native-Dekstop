@@ -238,6 +238,7 @@ class MainWindow(QMainWindow):
                 reply = self.llm_client.generate_chat_response(context)
                 if reply and self.overlay_window:
                     self._set_cooldown(5.0)
+                    self._apply_reply_expression(reply)
                     self.overlay_window.show_bubble(reply)
                     self.drive_system.trigger("chat")
             except Exception as e:
@@ -560,7 +561,35 @@ class MainWindow(QMainWindow):
         """Handle game_comment command: capture screen -> LLM -> bubble."""
         threading.Thread(target=self._do_game_comment, args=(context,), daemon=True).start()
 
-    def _set_cooldown(self, seconds: float = 5.0):
+    def _apply_reply_expression(self, text: str):
+        trigger = self._detect_reply_tone(text)
+        expr = "talk" if trigger == "neutral" else trigger
+        self.overlay_window.set_state_key(expr)
+
+    def _detect_reply_tone(self, text: str) -> str:
+        lower = text.lower()
+        sad_words = ["maaf", "sorry", "gagal", "error", "sedih", "tidak bisa", "gabisa", "fail", "bug"]
+        angry_words = ["brengsek", "tolol", "bodoh", "sial", "kesal", "sebal", "marah"]
+        blush_words = ["ehehe", "hehe~", "malu", "senang", "hehehe", "~"]
+        smug_words = ["tentu", "mudah", "sudah kubilang", "kan sudah", "tuh kan", "lihatlah", "cepet"]
+        code_indicators = ["```", "def ", "function", "import ", "class ", "npm ", "pip ", "git "]
+        code_snippets = sum(1 for c in code_indicators if c in lower)
+        if code_snippets >= 2:
+            return "blush"
+        if any(w in lower for w in sad_words):
+            return "sad"
+        if any(w in lower for w in angry_words):
+            return "angry"
+        if any(w in lower for w in blush_words):
+            return "blush"
+        if any(w in lower for w in smug_words):
+            return "smile"
+        if code_snippets == 1:
+            return "smile"
+        surprise_words = ["astaga", "waah", "wow", "serius", "benarkah"]
+        if any(w in lower for w in surprise_words):
+            return "surprise"
+        return "neutral"
         """Block auto-comments and overlay output for N seconds."""
         self._comment_cooldown_until = time.time() + seconds
 
@@ -581,6 +610,7 @@ class MainWindow(QMainWindow):
             self._toggle_overlay(True)
         if self.overlay_window:
             self.overlay_window.show()
+            self._apply_reply_expression(text)
             self.overlay_window.show_bubble(text)
             self._set_cooldown(5.0)
         else:
@@ -670,6 +700,7 @@ class MainWindow(QMainWindow):
                 logger.info("[TIER-1] berhasil: %s", reply[:80])
                 self.signals.bubble.emit(reply)
                 if self.overlay_window:
+                    self._apply_reply_expression(reply)
                     self.overlay_window.finalize_stream(reply)
                 else:
                     self.signals.overlay_bubble.emit(reply)
