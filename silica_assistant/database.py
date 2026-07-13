@@ -132,6 +132,24 @@ def _init_db(conn: sqlite3.Connection):
             stability_score REAL NOT NULL DEFAULT 0.5,
             object_count INTEGER NOT NULL DEFAULT 0
         );
+        CREATE TABLE IF NOT EXISTS habits (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            habit_type TEXT NOT NULL,
+            habit_key TEXT NOT NULL,
+            frequency INTEGER NOT NULL DEFAULT 1,
+            last_seen REAL NOT NULL DEFAULT 0,
+            avg_hour REAL NOT NULL DEFAULT 12.0,
+            metadata TEXT NOT NULL DEFAULT '{}',
+            UNIQUE(habit_type, habit_key)
+        );
+        CREATE TABLE IF NOT EXISTS automation_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            automation_name TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'success',
+            steps_run INTEGER NOT NULL DEFAULT 0,
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            timestamp TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+        );
         INSERT OR IGNORE INTO config (key, value) VALUES ('db_version', '1');
         INSERT OR IGNORE INTO gamification (id) VALUES (1);
     """)
@@ -551,3 +569,76 @@ def decay_screen_objects(days: int = 30):
     conn.commit()
 
 
+@_with_lock
+def track_habit(habit_type: str, habit_key: str, metadata: str = "{}"):
+    """Track a habit occurrence — upserts frequency and avg_hour."""
+    import time
+    conn = get_db()
+    now = time.time()
+    hour = time.localtime().tm_hour + time.localtime().tm_min / 60.0
+    row = conn.execute(
+        "SELECT id, frequency, avg_hour FROM habits WHERE habit_type=? AND habit_key=?",
+        (habit_type, habit_key)
+    ).fetchone()
+    if row:
+        new_freq = row["frequency"] + 1
+        new_avg = (row["avg_hour"] * row["frequency"] + hour) / new_freq
+        conn.execute(
+            "UPDATE habits SET frequency=?, avg_hour=?, last_seen=?, metadata=? WHERE id=?",
+            (new_freq, round(new_avg, 2), now, metadata, row["id"])
+        )
+    else:
+        conn.execute(
+            "INSERT INTO habits (habit_type, habit_key, frequency, last_seen, avg_hour, metadata) VALUES (?,?,?,?,?,?)",
+            (habit_type, habit_key, 1, now, round(hour, 2), metadata)
+        )
+    conn.commit()
+
+@_with_lock
+def get_habits(habit_type: str = None, min_frequency: int = 2) -> list[dict]:
+    conn = get_db()
+    if habit_type:
+        rows = conn.execute(
+            "SELECT * FROM habits WHERE habit_type=? AND frequency>=? ORDER BY frequency DESC",
+            (habit_type, min_frequency)
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM habits WHERE frequency>=? ORDER BY frequency DESC",
+            (min_frequency,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+@_with_lock
+def get_habit_summary() -> str:
+    """Generate a human-readable habit summary for LLM context."""
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM habits WHERE frequency >= 3 ORDER BY frequency DESC LIMIT 20"
+    ).fetchall()
+    if not rows:
+        return ""
+    lines = ["Kebiasaan user yang diketahui:"]
+    for r in rows:
+        hour = int(r["avg_hour"])
+        ampm = "pagi" if hour < 12 else "siang" if hour < 17 else "sore" if hour < 21 else "malam"
+        time_str = f"sekitar jam {hour} {ampm}"
+        lines.append(f"- {r['habit_key']} ({r['habit_type']}): {r['frequency']}x, biasanya {time_str}")
+    return "\n".join(lines)
+
+@_with_lock
+def log_automation(name: str, status: str, steps_run: int, duration_ms: int):
+    conn = get_db()
+    conn.execute(
+        "INSERT INTO automation_log (automation_name, status, steps_run, duration_ms) VALUES (?,?,?,?)",
+        (name, status, steps_run, duration_ms)
+    )
+    conn.commit()
+
+@_with_lock
+def get_automation_history(limit: int = 20) -> list[dict]:
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM automation_log ORDER BY id DESC LIMIT ?", (limit,)
+    ).fetchall()
+    return [dict(r) for r in rows]
