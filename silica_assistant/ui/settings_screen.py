@@ -271,7 +271,9 @@ class SettingsScreen(QWidget):
             self.main.config["provider"] = db_config.get("provider", "gemini-server")
             self.main.config["gemini_server_endpoint"] = db_config.get("gemini_server_endpoint", "http://localhost:8000/v1/chat/completions")
             self.main.config["gemini_server_model"] = db_config.get("gemini_server_model", "gemini-2.0-flash")
-            self.main.config["gemini_api_key"] = db_config.get("gemini_api_key", "")
+            db_api_key = db_config.get("gemini_api_key", "")
+            if db_api_key:
+                self.main.config["gemini_api_key"] = db_api_key
             self.main.config["gemini_api_model"] = db_config.get("gemini_api_model", "gemini-2.0-flash")
             self.main.config["openrouter_api_key"] = db_config.get("openrouter_api_key", "")
             self.main.config["openrouter_model"] = db_config.get("openrouter_model", "google/gemini-2.0-flash-exp:free")
