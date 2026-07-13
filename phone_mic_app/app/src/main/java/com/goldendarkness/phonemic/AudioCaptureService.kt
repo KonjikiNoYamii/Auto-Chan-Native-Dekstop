@@ -10,7 +10,6 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Binder
-import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import kotlinx.coroutines.*
@@ -60,23 +59,52 @@ class AudioCaptureService : Service() {
         super.onDestroy()
     }
 
+    private fun createAudioRecord(): AudioRecord? {
+        val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
+        if (minBuffer == AudioRecord.ERROR || minBuffer == AudioRecord.ERROR_BAD_VALUE) {
+            Log.e(TAG, "getMinBufferSize failed: $minBuffer")
+            return null
+        }
+
+        // Align to frame boundary (2 bytes per sample for 16-bit)
+        val frameSize = 2
+        val bufferSize = ((minBuffer / frameSize) + 4) * frameSize * 2
+
+        // Try VOICE_COMMUNICATION first (hardware AEC), fallback to MIC
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.MIC,
+        )
+
+        for (src in sources) {
+            val sourceName = if (src == MediaRecorder.AudioSource.VOICE_COMMUNICATION) "VOICE_COMMUNICATION" else "MIC"
+            try {
+                Log.d(TAG, "Trying AudioRecord source=$sourceName bufferSize=$bufferSize")
+                val record = AudioRecord(src, SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT, bufferSize)
+                if (record.state == AudioRecord.STATE_INITIALIZED) {
+                    Log.i(TAG, "AudioRecord initialized with $sourceName")
+                    return record
+                }
+                Log.w(TAG, "AudioRecord $sourceName state=${record.state}, releasing")
+                record.release()
+            } catch (e: Exception) {
+                Log.e(TAG, "AudioRecord $sourceName failed: ${e.message}")
+            }
+        }
+
+        Log.e(TAG, "All AudioRecord sources failed")
+        return null
+    }
+
     fun startCapture(host: String, port: Int) {
         if (isCapturing) return
 
-        val bufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
-        val actualBufferSize = maxOf(bufferSize, SAMPLE_RATE * 2 / 10) // at least 100ms
+        onStatusChanged?.invoke("Initializing mic...")
 
         try {
-            audioRecord = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE,
-                CHANNEL_CONFIG,
-                AUDIO_FORMAT,
-                actualBufferSize
-            )
-
-            if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
-                onError?.invoke("AudioRecord gagal inisialisasi")
+            audioRecord = createAudioRecord()
+            if (audioRecord == null) {
+                onError?.invoke("Gagal inisialisasi microphone")
                 return
             }
 
@@ -84,7 +112,7 @@ class AudioCaptureService : Service() {
                 host = host,
                 port = port,
                 onConnected = {
-                    onStatusChanged?.invoke("Connected")
+                    onStatusChanged?.invoke("Connected to $host:$port")
                     startForeground(NOTIFICATION_ID, buildNotification("Streaming audio..."))
                 },
                 onDisconnected = { reason ->
@@ -100,14 +128,20 @@ class AudioCaptureService : Service() {
             webSocketClient?.connect()
 
             audioRecord?.startRecording()
+            if (audioRecord?.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                onError?.invoke("Gagal start recording")
+                stopCapture()
+                return
+            }
+
             isCapturing = true
 
             captureJob = serviceScope.launch {
-                val buffer = ByteArray(320) // 10ms at 16kHz (160 samples * 2 bytes)
+                // 20ms chunks: 320 samples * 2 bytes = 640 bytes
+                val buffer = ByteArray(640)
                 while (isActive && isCapturing) {
-                    val bytesRead = audioRecord?.read(buffer, 0, buffer.size) ?: 0
+                    val bytesRead = audioRecord?.read(buffer, 0, buffer.size) ?: -1
                     if (bytesRead > 0) {
-                        // Calculate RMS volume for UI
                         var sum = 0.0
                         for (i in 0 until bytesRead step 2) {
                             val sample = (buffer[i].toInt() and 0xFF) or (buffer[i + 1].toInt() shl 8)
@@ -118,17 +152,23 @@ class AudioCaptureService : Service() {
                             onVolumeChanged?.invoke(rms)
                         }
 
-                        // Send audio data
                         val audioData = buffer.copyOf(bytesRead)
                         webSocketClient?.sendAudio(audioData)
+                    } else if (bytesRead < 0) {
+                        Log.e(TAG, "AudioRecord.read error: $bytesRead")
+                        withContext(Dispatchers.Main) {
+                            onError?.invoke("Mic read error: $bytesRead")
+                        }
+                        break
                     }
                 }
             }
 
-            onStatusChanged?.invoke("Capturing...")
+            onStatusChanged?.invoke("Streaming...")
         } catch (e: SecurityException) {
             onError?.invoke("Izin RECORD_AUDIO belum diberikan")
         } catch (e: Exception) {
+            Log.e(TAG, "startCapture error", e)
             onError?.invoke("Error: ${e.message}")
         }
     }
@@ -141,7 +181,9 @@ class AudioCaptureService : Service() {
         try {
             audioRecord?.stop()
         } catch (_: Exception) {}
-        audioRecord?.release()
+        try {
+            audioRecord?.release()
+        } catch (_: Exception) {}
         audioRecord = null
 
         webSocketClient?.disconnect()

@@ -1,9 +1,11 @@
-import asyncio
+import io
 import logging
 import os
 import subprocess
 import tempfile
 import threading
+import time
+import wave
 
 import speech_recognition as sr
 
@@ -23,33 +25,25 @@ def _record_audio(duration: float = 3.0, rate: int = 16000) -> sr.AudioData | No
         raw_chunks = []
         target_bytes = int(rate * 2 * duration)
         collected = 0
-        deadline = threading.current_thread().ident and duration
-
-        import time
         start = time.time()
         while collected < target_bytes and (time.time() - start) < duration + 0.5:
-            try:
-                loop = asyncio.new_event_loop()
-                chunk = loop.run_until_complete(
-                    asyncio.wait_for(_phone_mic_ref.get_audio_chunk(timeout=0.3), timeout=0.5)
-                )
-                loop.close()
-                if chunk:
-                    raw_chunks.append(chunk)
-                    collected += len(chunk)
-            except Exception:
+            chunk = _phone_mic_ref.get_audio_chunk(timeout=0.3)
+            if chunk:
+                raw_chunks.append(chunk)
+                collected += len(chunk)
+            else:
                 break
 
         if raw_chunks:
             raw_audio = b"".join(raw_chunks)
-            wav_buf = __import__("io").BytesIO()
-            with __import__("wave").open(wav_buf, "wb") as wf:
+            wav_buf = io.BytesIO()
+            with wave.open(wav_buf, "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
                 wf.setframerate(rate)
                 wf.writeframes(raw_audio)
             try:
-                with sr.AudioFile(__import__("io").BytesIO(wav_buf.getvalue())) as source:
+                with sr.AudioFile(io.BytesIO(wav_buf.getvalue())) as source:
                     recognizer = sr.Recognizer()
                     return recognizer.record(source)
             except Exception as e:

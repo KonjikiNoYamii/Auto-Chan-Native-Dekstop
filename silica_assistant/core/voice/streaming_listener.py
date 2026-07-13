@@ -1,4 +1,3 @@
-import asyncio
 import io
 import logging
 import math
@@ -356,17 +355,10 @@ class StreamingListener:
         buf = bytearray()
         deadline = time.time() + 1.0
         while len(buf) < target_bytes and time.time() < deadline:
-            try:
-                loop = asyncio.new_event_loop()
-                chunk = loop.run_until_complete(
-                    asyncio.wait_for(_phone_mic_ref.get_audio_chunk(timeout=0.3), timeout=0.5)
-                )
-                loop.close()
-                if chunk:
-                    buf.extend(chunk)
-                else:
-                    break
-            except Exception:
+            chunk = _phone_mic_ref.get_audio_chunk(timeout=0.3)
+            if chunk:
+                buf.extend(chunk)
+            else:
                 break
         return bytes(buf) if buf else None
 
