@@ -47,6 +47,12 @@ from silica_assistant.ui.guide_screen import GuideScreen
 from silica_assistant.ui.face_screen import FaceScreen
 from silica_assistant.overlay.overlay_window import OverlayWindow
 from silica_assistant.core.screen.screen_awareness_service import ScreenAwarenessService, AwarenessSignal
+from silica_assistant.core.system.system_controller import SystemController
+from silica_assistant.core.automation.automation_engine import AutomationEngine
+from silica_assistant.core.events.os_event_listener import OsEventListener
+from silica_assistant.core.memory.habit_tracker import HabitTracker
+from silica_assistant.core.proactive.proactive_engine import ProactiveEngine
+from silica_assistant.core.proactive.idle_activities import IdleActivities
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +147,35 @@ class MainWindow(QMainWindow):
         self.awareness_signal.object_found.connect(self._on_awareness_object_found)
         self.awareness_signal.commentary_needed.connect(self._on_awareness_commentary)
 
+        # System control + automation
+        self.system_controller = SystemController()
+        self.automation_engine = AutomationEngine(
+            system_controller=self.system_controller,
+            bubble_callback=lambda msg: self._safe_bubble(msg),
+        )
+
+        # OS event listener
+        self.os_event_listener = OsEventListener(self)
+
+        # Habit tracker
+        self.habit_tracker = HabitTracker()
+
+        # Proactive engine
+        self.proactive_engine = ProactiveEngine(
+            habit_tracker=self.habit_tracker,
+            bubble_callback=lambda msg, style: self._safe_bubble_styled(msg, style),
+        )
+
+        # Idle activities
+        self.idle_activities = IdleActivities(
+            bubble_callback=lambda msg, style: self._safe_bubble_styled(msg, style),
+        )
+
+        # Idle activity timer
+        self._idle_activity_timer = QTimer(self)
+        self._idle_activity_timer.timeout.connect(self._on_idle_activity_tick)
+        self._idle_activity_timer.start(120000)
+
         # Streaming wake word listener (always-on mic, VAD-based)
         self.listener = StreamingListener(wake_word=self.config.get("assistant_name", "Silica"))
         if self.config.get("always_on_mic", "true") == "true":
@@ -152,6 +187,7 @@ class MainWindow(QMainWindow):
             mood_manager=self.mood_manager,
             config=self.config,
             game_mode_manager=self.game_mode_manager,
+            automation_engine=self.automation_engine,
         )
         self.command_manager.action_executor.overlay_service = self._get_overlay_service()
 
@@ -170,6 +206,15 @@ class MainWindow(QMainWindow):
         self.event_bus.on_bubble = self._on_bubble_event
         self.event_bus.screen_capture_callback = self._on_screen_capture_request
         self.event_bus.game_comment_callback = self._on_game_comment_request
+
+        # Connect OS event listener signals
+        self.os_event_listener.window_changed.connect(self._on_os_window_changed)
+        self.os_event_listener.file_created.connect(self._on_os_file_created)
+        self.os_event_listener.process_started.connect(self._on_os_process_started)
+        self.os_event_listener.process_stopped.connect(self._on_os_process_stopped)
+        self.os_event_listener.idle_detected.connect(self._on_os_idle)
+        self.os_event_listener.schedule_tick.connect(self._on_os_schedule)
+        self.os_event_listener.start()
 
         # Load DB gamification state
         self._load_gamification()
@@ -1212,6 +1257,81 @@ class MainWindow(QMainWindow):
         self.ritual_recognition.stop()
         self.forgetting_curve.stop()
         self.inner_monologue.stop()
+        self.os_event_listener.stop()
+        self._idle_activity_timer.stop()
         if self.overlay_window:
             self.overlay_window.close()
         event.accept()
+
+    # ── System Control + Automation ──
+
+    def _safe_bubble(self, msg: str):
+        """Send bubble message safely."""
+        if self.overlay_window and self.overlay_window.isVisible():
+            self.overlay_window.show_bubble(msg)
+        elif self.event_bus:
+            self.event_bus.bubble(msg)
+
+    def _safe_bubble_styled(self, msg: str, style: str):
+        """Send styled bubble message safely."""
+        if self.overlay_window and self.overlay_window.isVisible():
+            self.overlay_window.show_bubble(msg, style=style)
+
+    def _on_automation_command(self, text: str) -> bool:
+        """Try to match automation. Returns True if matched."""
+        if self.automation_engine.config.match(text):
+            def run_auto():
+                start = time.time()
+                self.automation_engine.match_and_execute(text)
+                elapsed = int((time.time() - start) * 1000)
+                matched = self.automation_engine.config.match(text)
+                name = matched.get("name", "unknown") if matched else "unknown"
+                from silica_assistant.database import log_automation
+                log_automation(name, "success", len(matched.get("steps", [])) if matched else 0, elapsed)
+            threading.Thread(target=run_auto, daemon=True).start()
+            return True
+        return False
+
+    # ── OS Event Handlers ──
+
+    def _on_os_window_changed(self, old_title: str, new_title: str):
+        """React to window focus change."""
+        self.habit_tracker.track_app_usage(new_title)
+        self.proactive_engine.on_window_changed(old_title, new_title)
+        self.drive_system.trigger("scene_change")
+
+    def _on_os_file_created(self, filepath: str):
+        """React to file download."""
+        import os
+        filename = os.path.basename(filepath)
+        self.proactive_engine.on_file_downloaded(filepath)
+
+    def _on_os_process_started(self, process_name: str):
+        self.proactive_engine.on_process_started(process_name)
+
+    def _on_os_process_stopped(self, process_name: str):
+        self.proactive_engine.on_process_stopped(process_name)
+
+    def _on_os_idle(self, idle_seconds: int):
+        """React to user being idle."""
+        self.proactive_engine.on_idle(idle_seconds)
+
+    def _on_os_schedule(self, period: str):
+        self.proactive_engine.on_schedule_tick(period)
+
+    def _on_idle_activity_tick(self):
+        """Periodic tick for idle activities."""
+        if not self.overlay_window or not self.overlay_window.isVisible():
+            return
+        idle_secs = self.os_event_listener.get_idle_seconds()
+        if idle_secs >= 120:
+            self.idle_activities.on_idle_tick(idle_secs)
+
+    # ── Command Manager Integration ──
+
+    def execute_command_with_automation(self, text: str):
+        """Execute a command, trying automation first."""
+        if self._on_automation_command(text):
+            return
+        if self.command_manager:
+            self.command_manager.execute(text)

@@ -34,14 +34,16 @@ class CommandManager:
                  config=None,
                  game_mode_manager=None,
                  app_launcher=None,
-                 media_controller=None):
+                 media_controller=None,
+                 automation_engine=None):
         self.event_bus = event_bus or OverlayEventBus()
         self.mood_manager = mood_manager
         self.llm_client = llm_client
-        self.config = config or {}  # AssistantConfig equivalent
+        self.config = config or {}
         self.game_mode_manager = game_mode_manager
         self.app_launcher = app_launcher
         self.media_controller = media_controller
+        self.automation_engine = automation_engine
 
         # Create action executor with dependencies
         self.action_executor = ActionExecutor(
@@ -50,11 +52,18 @@ class CommandManager:
             game_mode_manager=game_mode_manager,
         )
 
-        self.command_history = []  # list of CommandLog
+        self.command_history = []
 
     def execute(self, raw_input: str, from_voice: bool = False):
         """Process a raw input string through the command pipeline."""
         lower_input = raw_input.lower().strip()
+
+        # ── Automation Detection (before everything else) ──
+        if self.automation_engine and self.automation_engine.config.match(lower_input):
+            def run_auto():
+                self.automation_engine.match_and_execute(lower_input)
+            threading.Thread(target=run_auto, daemon=True).start()
+            return
 
         # ── Affinity Logic (Dynamic XP) ──
         if self.mood_manager:
