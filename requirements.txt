@@ -3,3 +3,4 @@ paramiko>=3.0
 SpeechRecognition>=3.10
 pynput>=1.7
 requests>=2.31
+numpy>=1.24
