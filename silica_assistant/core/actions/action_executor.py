@@ -10,6 +10,7 @@ import threading
 import webbrowser
 import subprocess
 import logging
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -31,8 +32,20 @@ from silica_assistant.core.actions.action import (
     ClickElement, ScrollDown, ScrollUp, GoBack,
     Unknown,
 )
+from silica_assistant.core.system.system_controller import SystemController
 
 logger = logging.getLogger(__name__)
+
+REGION_MAP = {
+    "kiri atas": (0.25, 0.25), "kiri bawah": (0.25, 0.75),
+    "kanan atas": (0.75, 0.25), "kanan bawah": (0.75, 0.75),
+    "tengah": (0.5, 0.5), "tengah atas": (0.5, 0.25),
+    "tengah bawah": (0.5, 0.75), "kiri tengah": (0.25, 0.5),
+    "kanan tengah": (0.75, 0.5),
+    "pojok kiri": (0.1, 0.1), "pojok kanan": (0.9, 0.1),
+    "kiri": (0.25, 0.5), "kanan": (0.75, 0.5),
+    "atas": (0.5, 0.25), "bawah": (0.5, 0.75),
+}
 
 
 class ActionExecutor:
@@ -40,13 +53,15 @@ class ActionExecutor:
 
     def __init__(self, event_bus=None, mood_manager=None,
                  game_mode_manager=None, overlay_service=None,
-                 screen_capture=None, accessibility_service=None):
+                 screen_capture=None, accessibility_service=None,
+                 system_controller=None):
         self.event_bus = event_bus
         self.mood_manager = mood_manager
         self.game_mode_manager = game_mode_manager
         self.overlay_service = overlay_service
         self.screen_capture = screen_capture
         self.accessibility_service = accessibility_service
+        self.sys = system_controller or SystemController()
 
     def _bubble(self, message: str):
         """Send a bubble/speech message through the event bus."""
@@ -81,7 +96,8 @@ class ActionExecutor:
             webbrowser.open("https://google.com")
             self._bubble("Opening Browser")
         elif isinstance(action, OpenSettings):
-            self._bubble("Settings - not yet implemented on desktop")
+            self.sys.launch_app("gnome-control-center")
+            self._bubble("Opening Settings")
         elif isinstance(action, OpenApp):
             self._bubble("App apa yang ingin dibuka?")
 
@@ -146,7 +162,6 @@ class ActionExecutor:
             if self.mood_manager:
                 self.mood_manager.consume_stamina(0.2)
             context = action.context if action.context else action.raw_input
-            # Set AI terminal prompt
             if self.event_bus:
                 self.event_bus.ai_terminal_prompt = context
             self._bubble("Sedang merencanakan...")
@@ -199,34 +214,46 @@ class ActionExecutor:
 
         # ── Accessibility / Gesture ──
         elif isinstance(action, ClickElement):
-            self._bubble(f"Click element '{action.keyword}' - needs accessibility service")
+            self._action_click_element(action)
         elif isinstance(action, ScrollDown):
-            self._bubble("Scroll down - needs accessibility service")
+            self.sys.scroll(-3)
+            self._bubble("Scroll ke bawah")
         elif isinstance(action, ScrollUp):
-            self._bubble("Scroll up - needs accessibility service")
+            self.sys.scroll(3)
+            self._bubble("Scroll ke atas")
         elif isinstance(action, GoBack):
-            self._bubble("Go back - needs accessibility service")
+            self.sys.hotkey("alt", "left")
+            self._bubble("Kembali")
         elif isinstance(action, ClickCoordinate):
-            self._bubble(f"Click at ({action.x}, {action.y}) - needs accessibility service")
+            self.sys.click(action.x, action.y)
+            self._bubble(f"Click ({action.x}, {action.y})")
         elif isinstance(action, ClickRegion):
-            self._bubble(f"Click region '{action.region}' - needs accessibility service")
+            self._action_click_region(action)
         elif isinstance(action, SwipeGesture):
-            self._bubble("Swipe gesture - needs accessibility service")
+            self.sys.drag(action.from_x, action.from_y, action.to_x, action.to_y,
+                          action.duration_ms / 1000.0)
+            self._bubble("Swipe")
         elif isinstance(action, SwipeDirection):
-            self._bubble(f"Swipe {action.direction} - needs accessibility service")
+            self.sys.swipe(action.direction)
+            self._bubble(f"Swipe {action.direction}")
         elif isinstance(action, LongPress):
-            self._bubble(f"Long press at ({action.x}, {action.y}) - needs accessibility service")
+            self.sys.long_click(action.x, action.y, action.duration_ms / 1000.0)
+            self._bubble(f"Long press ({action.x}, {action.y})")
         elif isinstance(action, TypeText):
-            self._bubble(f"Type text '{action.text}' - needs accessibility service")
+            self.sys.type_text(action.text)
+            self._bubble(f"Ketik: {action.text[:30]}")
         elif isinstance(action, TypeInto):
-            self._bubble(f"Type into '{action.field_hint}': '{action.text}' - needs accessibility service")
+            self._action_type_into(action)
         elif isinstance(action, WaitForText):
-            self._bubble(f"Wait for text '{action.text}' - needs accessibility service")
+            found = self.sys.wait_for(action.text, action.timeout_ms)
+            if found:
+                self._bubble(f"Ditemukan: {action.text}")
+            else:
+                self._bubble(f"Tidak ditemukan: {action.text}")
         elif isinstance(action, Macro):
             self._bubble(f"Menjalankan {len(action.steps)} langkah...")
             for i, step in enumerate(action.steps):
                 self.execute(step)
-                import time
                 time.sleep(0.5)
             self._bubble(f"Selesai: {action.description or f'{len(action.steps)} langkah'}")
 
@@ -238,12 +265,51 @@ class ActionExecutor:
         else:
             logger.warning(f"Unhandled action type: {type(action).__name__}")
 
+    def _action_click_element(self, action):
+        """Click an element by keyword — find window containing keyword then click center."""
+        keyword = action.keyword.lower()
+        win = self.sys.find_window(keyword)
+        if win:
+            x = win.get("X", 0) + win.get("WIDTH", 800) // 2
+            y = win.get("Y", 0) + win.get("HEIGHT", 600) // 2
+            self.sys.click(x, y)
+            self._bubble(f"Click: {keyword}")
+        else:
+            self._bubble(f"Window '{keyword}' tidak ditemukan")
+
+    def _action_click_region(self, action):
+        """Click a named screen region."""
+        region = action.region.lower().strip()
+        coords = REGION_MAP.get(region)
+        if not coords:
+            self._bubble(f"Region '{action.region}' tidak dikenal")
+            return
+        sw, sh = self.sys.get_screen_size()
+        x = int(coords[0] * sw)
+        y = int(coords[1] * sh)
+        self.sys.click(x, y)
+        self._bubble(f"Click region: {action.region}")
+
+    def _action_type_into(self, action):
+        """Type into a field — find window by hint, focus, clear, type."""
+        hint = action.field_hint.lower()
+        win = self.sys.find_window(hint)
+        if win:
+            self.sys.focus_window(win["wid"])
+            time.sleep(0.3)
+            self.sys.hotkey("ctrl", "a")
+            time.sleep(0.05)
+            self.sys.type_text(action.text)
+            self._bubble(f"Ketik di {action.field_hint}: {action.text[:30]}")
+        else:
+            self._bubble(f"Field '{action.field_hint}' tidak ditemukan, ketik di active window")
+            self.sys.type_text(action.text)
+
     def _launch_app(self, app_name: str):
         """Launch a desktop application."""
-        try:
-            subprocess.Popen([app_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if self.sys.launch_app(app_name):
             self._bubble(f"Membuka {app_name}")
-        except FileNotFoundError:
+        else:
             self._bubble(f"Gagal membuka {app_name}, tidak ditemukan")
 
     def _change_volume(self, delta: int, mute: bool = False):
@@ -279,5 +345,3 @@ class ActionExecutor:
             subprocess.run(["xdotool", "key", key], capture_output=True)
         except FileNotFoundError:
             logger.warning("xdotool not found, media key unavailable")
-
-
