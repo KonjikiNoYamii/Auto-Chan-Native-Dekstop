@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import subprocess
@@ -8,29 +9,58 @@ import speech_recognition as sr
 
 logger = logging.getLogger(__name__)
 
+_phone_mic_ref = None
 
-def _get_pulse_source() -> str | None:
-    """Detect the PulseAudio input source (non-monitor)."""
-    try:
-        result = subprocess.run(
-            ["pactl", "list", "sources", "short"],
-            capture_output=True, text=True, timeout=3,
-        )
-        for line in result.stdout.strip().split("\n"):
-            parts = line.split()
-            if len(parts) >= 2 and ".monitor" not in parts[1]:
-                return parts[1]
-    except Exception:
-        pass
-    return None
+
+def set_phone_mic_ref(ref):
+    global _phone_mic_ref
+    _phone_mic_ref = ref
 
 
 def _record_audio(duration: float = 3.0, rate: int = 16000) -> sr.AudioData | None:
+    # Check phone mic first
+    if _phone_mic_ref and _phone_mic_ref.is_running:
+        raw_chunks = []
+        target_bytes = int(rate * 2 * duration)
+        collected = 0
+        deadline = threading.current_thread().ident and duration
+
+        import time
+        start = time.time()
+        while collected < target_bytes and (time.time() - start) < duration + 0.5:
+            try:
+                loop = asyncio.new_event_loop()
+                chunk = loop.run_until_complete(
+                    asyncio.wait_for(_phone_mic_ref.get_audio_chunk(timeout=0.3), timeout=0.5)
+                )
+                loop.close()
+                if chunk:
+                    raw_chunks.append(chunk)
+                    collected += len(chunk)
+            except Exception:
+                break
+
+        if raw_chunks:
+            raw_audio = b"".join(raw_chunks)
+            wav_buf = __import__("io").BytesIO()
+            with __import__("wave").open(wav_buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(rate)
+                wf.writeframes(raw_audio)
+            try:
+                with sr.AudioFile(__import__("io").BytesIO(wav_buf.getvalue())) as source:
+                    recognizer = sr.Recognizer()
+                    return recognizer.record(source)
+            except Exception as e:
+                logger.debug(f"Phone mic AudioFile error: {e}")
+                return None
+        return None
+
     tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
     tmp_path = tmp.name
     tmp.close()
 
-    # Detect correct mic source
     pulse_source = _get_pulse_source()
     env = os.environ.copy()
     if pulse_source:

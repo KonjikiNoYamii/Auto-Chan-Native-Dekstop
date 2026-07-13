@@ -36,6 +36,10 @@ class AssistantConfig:
     # Game mode settings
     game_mode_opacity: float = 0.55
 
+    # Phone mic settings
+    phone_mic_enabled: bool = False
+    phone_mic_port: int = 8765
+
     @classmethod
     def to_dict(cls) -> dict:
         return {
@@ -44,4 +48,6 @@ class AssistantConfig:
             "custom_greeting": cls.custom_greeting,
             "personality_prompt": cls.personality_prompt,
             "game_mode_opacity": cls.game_mode_opacity,
+            "phone_mic_enabled": cls.phone_mic_enabled,
+            "phone_mic_port": cls.phone_mic_port,
         }

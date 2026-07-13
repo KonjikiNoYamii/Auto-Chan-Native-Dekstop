@@ -1,3 +1,4 @@
+import asyncio
 import io
 import logging
 import math
@@ -37,6 +38,13 @@ UTTERANCE_COOLDOWN = 1.0
 
 CHUNKED_DURATION = 3.0
 CHUNKED_PAUSE = 0.3
+
+_phone_mic_ref = None
+
+
+def set_phone_mic_ref(ref):
+    global _phone_mic_ref
+    _phone_mic_ref = ref
 
 
 def _read_exact(fd: int, n: int) -> bytes | None:
@@ -185,6 +193,12 @@ class StreamingListener:
 
     def _run(self):
         try:
+            # Check phone mic first
+            if _phone_mic_ref and _phone_mic_ref.is_running:
+                logger.info("Phone mic mode: using WebSocket audio")
+                self._phone_mic_loop()
+                return
+
             # Try streaming mode first (parec)
             pulse_src = _pulse_source()
 
@@ -296,6 +310,65 @@ class StreamingListener:
                 self._check_wake_text(text)
 
             time.sleep(CHUNKED_PAUSE)
+
+    def _phone_mic_loop(self):
+        """Phone mic mode: read audio from PhoneMic WebSocket queue."""
+        speech_buf = bytearray()
+        speech_frames = 0
+        silence_frames = 0
+        in_speech = False
+        last_utterance_time = 0.0
+        threshold = MIN_ENERGY
+
+        logger.info("Phone mic loop started")
+        while self._running and not self._stop_event.is_set():
+            # Read 0.5s of audio from phone mic queue
+            chunk = self._read_phone_mic_chunk(FRAME_BYTES)
+            if chunk is None:
+                time.sleep(0.1)
+                continue
+
+            rms = _rms(chunk)
+            if rms > threshold:
+                speech_buf.extend(chunk)
+                speech_frames += 1
+                silence_frames = 0
+                if not in_speech:
+                    in_speech = True
+                    logger.info(f"Phone mic: Speech START (RMS={rms:.1f})")
+            elif in_speech:
+                silence_frames += 1
+                now = time.time()
+                if silence_frames >= SILENCE_FRAMES_TO_END:
+                    if speech_frames >= MIN_SPEECH_FRAMES and (now - last_utterance_time) >= UTTERANCE_COOLDOWN:
+                        logger.info(f"Phone mic: Speech END (frames={speech_frames})")
+                        self._check_wake_word(bytes(speech_buf))
+                        last_utterance_time = now
+                    speech_buf = bytearray()
+                    speech_frames = 0
+                    silence_frames = 0
+                    in_speech = False
+
+        logger.info("Phone mic loop ended")
+
+    def _read_phone_mic_chunk(self, target_bytes: int) -> bytes | None:
+        """Read exactly target_bytes from phone mic queue."""
+        buf = bytearray()
+        deadline = time.time() + 1.0
+        while len(buf) < target_bytes and time.time() < deadline:
+            try:
+                loop = asyncio.new_event_loop()
+                chunk = loop.run_until_complete(
+                    asyncio.wait_for(_phone_mic_ref.get_audio_chunk(timeout=0.3), timeout=0.5)
+                )
+                loop.close()
+                if chunk:
+                    buf.extend(chunk)
+                else:
+                    break
+            except Exception:
+                break
+        return bytes(buf) if buf else None
 
     def _get_wake_variants(self) -> list[str]:
         variants = [self._wake_word]

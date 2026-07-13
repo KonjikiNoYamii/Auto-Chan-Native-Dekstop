@@ -35,6 +35,7 @@ from silica_assistant.core.config.assistant_config import AssistantConfig
 from silica_assistant.core.command_history_manager import CommandHistoryManager
 from silica_assistant.core.voice.voice_manager import VoiceManager
 from silica_assistant.core.voice.streaming_listener import StreamingListener
+from silica_assistant.core.voice.phone_mic import PhoneMic
 from silica_assistant.core.sound.sound_manager import SoundManager
 from silica_assistant.core.screen.screen_capture_service import ScreenCaptureService, get_active_window_info, known_game
 from silica_assistant.overlay.waifu_state_manager import WaifuStateManager
@@ -175,6 +176,16 @@ class MainWindow(QMainWindow):
         self._idle_activity_timer = QTimer(self)
         self._idle_activity_timer.timeout.connect(self._on_idle_activity_tick)
         self._idle_activity_timer.start(120000)
+
+        # Phone mic (WebSocket server for Android app)
+        self.phone_mic = PhoneMic()
+        from silica_assistant.core.voice import voice_manager as _vm
+        from silica_assistant.core.voice import streaming_listener as _sl
+        _vm.set_phone_mic_ref(self.phone_mic)
+        _sl.set_phone_mic_ref(self.phone_mic)
+        if self.config.get("phone_mic_enabled", False):
+            port = self.config.get("phone_mic_port", 8765)
+            self.phone_mic.start(port=port)
 
         # Streaming wake word listener (always-on mic, VAD-based)
         self.listener = StreamingListener(wake_word=self.config.get("assistant_name", "Silica"))
@@ -612,6 +623,17 @@ class MainWindow(QMainWindow):
             self._start_listener()
         else:
             self._stop_listener()
+
+    def start_phone_mic(self, port: int = 8765):
+        self.phone_mic.start(port=port)
+        self.config["phone_mic_enabled"] = True
+        self.config["phone_mic_port"] = port
+        logger.info(f"Phone mic started on port {port}")
+
+    def stop_phone_mic(self):
+        self.phone_mic.stop()
+        self.config["phone_mic_enabled"] = False
+        logger.info("Phone mic stopped")
 
     @Slot()
     def _on_screen_capture_request(self):
@@ -1251,6 +1273,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self._save_gamification()
         self.listener.stop()
+        self.phone_mic.stop()
         self.window_tracker.stop()
         self.activity_analyzer.stop()
         self.theory_of_mind.stop()
