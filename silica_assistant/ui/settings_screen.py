@@ -386,7 +386,7 @@ class SettingsScreen(QWidget):
         self.local_model_edit.setText(self.main.config.get("local_model", "llama3.2"))
 
         # Phone mic settings
-        self.phone_mic_check.setChecked(self.main.config.get("phone_mic_enabled", False))
+        self.phone_mic_check.setChecked(str(self.main.config.get("phone_mic_enabled", "false")) == "true")
         self.phone_mic_port_edit.setText(str(self.main.config.get("phone_mic_port", 8765)))
         if self.main.phone_mic and self.main.phone_mic.is_running:
             self.phone_mic_start_btn.setEnabled(False)

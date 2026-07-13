@@ -183,7 +183,7 @@ class MainWindow(QMainWindow):
         from silica_assistant.core.voice import streaming_listener as _sl
         _vm.set_phone_mic_ref(self.phone_mic)
         _sl.set_phone_mic_ref(self.phone_mic)
-        if self.config.get("phone_mic_enabled", False):
+        if str(self.config.get("phone_mic_enabled", "false")) == "true":
             port = self.config.get("phone_mic_port", 8765)
             self.phone_mic.start(port=port)
 
