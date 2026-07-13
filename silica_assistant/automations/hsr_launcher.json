@@ -1,0 +1,34 @@
+{
+  "name": "Honkai Star Rail",
+  "triggers": ["login hsr", "buka hsr", "main hsr", "launch hsr", "play hsr", "hsr"],
+  "app_process": "starward",
+  "description": "Launch Honkai Star Rail via terminal script + launcher",
+  "steps": [
+    {
+      "action": "focus_window",
+      "title": "terminal",
+      "fail_ok": true
+    },
+    {
+      "action": "type_and_enter",
+      "text": "hsr"
+    },
+    {
+      "action": "wait",
+      "ms": 5000
+    },
+    {
+      "action": "find_and_click",
+      "title": "Starward",
+      "fail_ok": true
+    },
+    {
+      "action": "wait",
+      "ms": 2000
+    },
+    {
+      "action": "bubble",
+      "text": "HSR launched! Have fun~"
+    }
+  ]
+}

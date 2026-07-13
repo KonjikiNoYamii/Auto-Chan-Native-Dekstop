@@ -1,0 +1,29 @@
+{
+  "name": "Genshin Impact",
+  "triggers": ["login genshin", "buka genshin", "main genshin", "launch genshin", "play genshin", "genshin"],
+  "app_process": "genshin",
+  "description": "Launch Genshin Impact via HoYoPlay launcher",
+  "steps": [
+    {
+      "action": "focus_window",
+      "title": "HoYoPlay",
+      "fail_ok": true
+    },
+    {
+      "action": "wait",
+      "ms": 3000
+    },
+    {
+      "action": "find_and_click",
+      "title": "HoYoPlay"
+    },
+    {
+      "action": "wait",
+      "ms": 2000
+    },
+    {
+      "action": "bubble",
+      "text": "Genshin launched!"
+    }
+  ]
+}
