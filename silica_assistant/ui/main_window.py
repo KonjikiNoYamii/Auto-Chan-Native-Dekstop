@@ -44,6 +44,7 @@ from silica_assistant.overlay.game_mode_manager import GameModeManager
 from silica_assistant.ui.chat_screen import ChatScreen
 from silica_assistant.ui.profile_screen import ProfileScreen
 from silica_assistant.ui.settings_screen import SettingsScreen
+from silica_assistant.ui.phone_mic_screen import PhoneMicScreen
 from silica_assistant.ui.guide_screen import GuideScreen
 from silica_assistant.ui.face_screen import FaceScreen
 from silica_assistant.overlay.overlay_window import OverlayWindow
@@ -528,6 +529,7 @@ class MainWindow(QMainWindow):
         self.nav_btn_settings = self._nav_button("St", "Settings")
         self.nav_btn_guide = self._nav_button("Gd", "Guide")
         self.nav_btn_face = self._nav_button("Ex", "Expressions")
+        self.nav_btn_mic = self._nav_button("Mc", "Phone Mic")
 
         sidebar_layout.addWidget(self.nav_btn_home)
         sidebar_layout.addWidget(self.nav_btn_chat)
@@ -535,6 +537,7 @@ class MainWindow(QMainWindow):
         sidebar_layout.addWidget(self.nav_btn_settings)
         sidebar_layout.addWidget(self.nav_btn_guide)
         sidebar_layout.addWidget(self.nav_btn_face)
+        sidebar_layout.addWidget(self.nav_btn_mic)
         sidebar_layout.addStretch()
 
         # Stacked widget for pages
@@ -548,6 +551,7 @@ class MainWindow(QMainWindow):
         self.settings_screen = SettingsScreen(self)
         self.guide_screen = GuideScreen(self)
         self.face_screen = FaceScreen(self)
+        self.phone_mic_screen = PhoneMicScreen(self)
 
         self.stack.addWidget(self.home_screen)      # 0
         self.stack.addWidget(self.chat_screen)       # 1
@@ -555,6 +559,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.settings_screen)   # 3
         self.stack.addWidget(self.guide_screen)      # 4
         self.stack.addWidget(self.face_screen)       # 5
+        self.stack.addWidget(self.phone_mic_screen)  # 6
 
         main_layout.addWidget(sidebar)
         main_layout.addWidget(self.stack, 1)
@@ -581,18 +586,19 @@ class MainWindow(QMainWindow):
             self.nav_btn_settings: 3,
             self.nav_btn_guide: 4,
             self.nav_btn_face: 5,
+            self.nav_btn_mic: 6,
         }
         idx = mapping.get(btn, 0)
         self._nav_to(idx)
 
     def _nav_to(self, idx: int):
         for b in [self.nav_btn_home, self.nav_btn_chat,
-                  self.nav_btn_profile, self.nav_btn_settings, self.nav_btn_guide, self.nav_btn_face]:
+                  self.nav_btn_profile, self.nav_btn_settings, self.nav_btn_guide, self.nav_btn_face, self.nav_btn_mic]:
             b.setProperty("active", False)
             b.style().unpolish(b)
             b.style().polish(b)
         mapping = {0: self.nav_btn_home, 1: self.nav_btn_chat, 2: self.nav_btn_profile,
-                   3: self.nav_btn_settings, 4: self.nav_btn_guide, 5: self.nav_btn_face}
+                   3: self.nav_btn_settings, 4: self.nav_btn_guide, 5: self.nav_btn_face, 6: self.nav_btn_mic}
         if idx in mapping:
             mapping[idx].setProperty("active", True)
             mapping[idx].style().unpolish(mapping[idx])
@@ -600,7 +606,7 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(idx)
 
     def _navigate_to(self, screen: str):
-        mapping = {"home": 0, "chat": 1, "profile": 2, "settings": 3, "guide": 4, "face": 5, "expressions": 5}
+        mapping = {"home": 0, "chat": 1, "profile": 2, "settings": 3, "guide": 4, "face": 5, "expressions": 5, "mic": 6, "phonemic": 6}
         idx = mapping.get(screen.lower(), 0)
         self._nav_to(idx)
 

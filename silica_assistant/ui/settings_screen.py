@@ -212,61 +212,6 @@ class SettingsScreen(QWidget):
 
         s_layout.addWidget(overlay_group)
 
-        # Phone Mic
-        mic_group = QGroupBox("Phone Mic (Android)")
-        mic_group.setStyleSheet(gen_group.styleSheet())
-        mic_layout = QVBoxLayout(mic_group)
-
-        self.phone_mic_check = QCheckBox("Enable Phone Mic")
-        self.phone_mic_check.setStyleSheet("color: #f0e6d0;")
-        mic_layout.addWidget(self.phone_mic_check)
-
-        port_layout = QHBoxLayout()
-        port_layout.addWidget(QLabel("Port:"))
-        self.phone_mic_port_edit = QLineEdit("8765")
-        self.phone_mic_port_edit.setMaximumWidth(100)
-        port_layout.addWidget(self.phone_mic_port_edit)
-        port_layout.addStretch()
-        mic_layout.addLayout(port_layout)
-
-        self.phone_mic_status = QLabel("Status: Stopped")
-        self.phone_mic_status.setStyleSheet("color: #f0e6d0; font-size: 13px;")
-        mic_layout.addWidget(self.phone_mic_status)
-
-        self.phone_mic_url = QLabel("URL: -")
-        self.phone_mic_url.setStyleSheet("color: #b8860b; font-size: 12px;")
-        self.phone_mic_url.setWordWrap(True)
-        mic_layout.addWidget(self.phone_mic_url)
-
-        mic_btn_layout = QHBoxLayout()
-        self.phone_mic_start_btn = QPushButton("Start Server")
-        self.phone_mic_start_btn.setStyleSheet("""
-            QPushButton { background-color: #4CAF50; border-radius: 6px; padding: 8px 16px;
-                          font-size: 13px; font-weight: bold; color: white; }
-            QPushButton:hover { background-color: #45a049; }
-            QPushButton:disabled { background-color: #555; color: #999; }
-        """)
-        self.phone_mic_start_btn.clicked.connect(self._on_phone_mic_start)
-        mic_btn_layout.addWidget(self.phone_mic_start_btn)
-
-        self.phone_mic_stop_btn = QPushButton("Stop Server")
-        self.phone_mic_stop_btn.setStyleSheet("""
-            QPushButton { background-color: #F44336; border-radius: 6px; padding: 8px 16px;
-                          font-size: 13px; font-weight: bold; color: white; }
-            QPushButton:hover { background-color: #d32f2f; }
-            QPushButton:disabled { background-color: #555; color: #999; }
-        """)
-        self.phone_mic_stop_btn.setEnabled(False)
-        self.phone_mic_stop_btn.clicked.connect(self._on_phone_mic_stop)
-        mic_btn_layout.addWidget(self.phone_mic_stop_btn)
-        mic_layout.addLayout(mic_btn_layout)
-
-        mic_note = QLabel("Install APK di HP > ketik IP PC > tap Connect > bicara!")
-        mic_note.setStyleSheet("color: #b8860b; font-size: 11px; padding: 2px;")
-        mic_layout.addWidget(mic_note)
-
-        s_layout.addWidget(mic_group)
-
         # Save button
         btn_save = QPushButton("Save Settings")
         btn_save.setStyleSheet("""
@@ -317,34 +262,6 @@ class SettingsScreen(QWidget):
             self.server_status.setStyleSheet("color: #ff4444;")
             self.server_status.setToolTip("gemini-server: not responding.\nRun: cd ~/Documents/gemini-server && python3 server.py")
 
-    def _on_phone_mic_start(self):
-        port = self.phone_mic_port_edit.text().strip()
-        port_int = int(port) if port.isdigit() else 8765
-        self.main.config["phone_mic_port"] = port_int
-        self.main.config["phone_mic_enabled"] = True
-        self.main.start_phone_mic(port_int)
-        self.phone_mic_start_btn.setEnabled(False)
-        self.phone_mic_stop_btn.setEnabled(True)
-        self.phone_mic_status.setText("Status: Running")
-        self.phone_mic_status.setStyleSheet("color: #4CAF50; font-size: 13px;")
-        import socket
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-            s.close()
-        except Exception:
-            ip = "localhost"
-        self.phone_mic_url.setText(f"URL: ws://{ip}:{port_int}/audio")
-
-    def _on_phone_mic_stop(self):
-        self.main.stop_phone_mic()
-        self.phone_mic_start_btn.setEnabled(True)
-        self.phone_mic_stop_btn.setEnabled(False)
-        self.phone_mic_status.setText("Status: Stopped")
-        self.phone_mic_status.setStyleSheet("color: #f0e6d0; font-size: 13px;")
-        self.phone_mic_url.setText("URL: -")
-
     def _load_settings(self):
         try:
             db_config = load_config()
@@ -385,15 +302,6 @@ class SettingsScreen(QWidget):
         self.local_endpoint_edit.setText(self.main.config.get("local_endpoint", ""))
         self.local_model_edit.setText(self.main.config.get("local_model", "llama3.2"))
 
-        # Phone mic settings
-        self.phone_mic_check.setChecked(str(self.main.config.get("phone_mic_enabled", "false")) == "true")
-        self.phone_mic_port_edit.setText(str(self.main.config.get("phone_mic_port", 8765)))
-        if self.main.phone_mic and self.main.phone_mic.is_running:
-            self.phone_mic_start_btn.setEnabled(False)
-            self.phone_mic_stop_btn.setEnabled(True)
-            self.phone_mic_status.setText("Status: Running")
-            self.phone_mic_status.setStyleSheet("color: #4CAF50; font-size: 13px;")
-
     def _save_settings(self):
         AssistantConfig.assistant_name = self.name_edit.text()
         AssistantConfig.require_wake_word = self.wake_check.isChecked()
@@ -420,10 +328,6 @@ class SettingsScreen(QWidget):
         self.main.config["require_wake_word"] = AssistantConfig.require_wake_word
         self.main.config["assistant_name"] = AssistantConfig.assistant_name
         self.main.config["personality_prompt"] = AssistantConfig.personality_prompt
-
-        # Phone mic settings
-        self.main.config["phone_mic_enabled"] = self.phone_mic_check.isChecked()
-        self.main.config["phone_mic_port"] = int(self.phone_mic_port_edit.text() or "8765")
 
         # Re-init LLM with new config
         if self.main.llm_client:

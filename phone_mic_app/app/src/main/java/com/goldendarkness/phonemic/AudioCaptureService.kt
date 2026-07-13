@@ -101,6 +101,9 @@ class AudioCaptureService : Service() {
 
         onStatusChanged?.invoke("Initializing mic...")
 
+        // Android requires startForeground() within 5s of startForegroundService()
+        startForeground(NOTIFICATION_ID, buildNotification("Connecting..."))
+
         try {
             audioRecord = createAudioRecord()
             if (audioRecord == null) {
@@ -113,7 +116,6 @@ class AudioCaptureService : Service() {
                 port = port,
                 onConnected = {
                     onStatusChanged?.invoke("Connected to $host:$port")
-                    startForeground(NOTIFICATION_ID, buildNotification("Streaming audio..."))
                 },
                 onDisconnected = { reason ->
                     onStatusChanged?.invoke("Disconnected: $reason")
