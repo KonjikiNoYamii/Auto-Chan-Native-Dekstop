@@ -46,6 +46,7 @@ from silica_assistant.ui.settings_screen import SettingsScreen
 from silica_assistant.ui.guide_screen import GuideScreen
 from silica_assistant.ui.face_screen import FaceScreen
 from silica_assistant.overlay.overlay_window import OverlayWindow
+from silica_assistant.core.screen.screen_awareness_service import ScreenAwarenessService, AwarenessSignal
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,7 @@ class SignalBridge(QObject):
     screen_capture = Signal()
     game_comment = Signal(str)
     overlay_bubble = Signal(str)
+    overlay_bubble_styled = Signal(str, str)
 
 class MainWindow(QMainWindow):
     def __init__(self):
@@ -120,10 +122,24 @@ class MainWindow(QMainWindow):
                                 key = line.split("=", 1)[1].strip()
                                 if key:
                                     self.config["gemini_api_key"] = key
+                                    try:
+                                        from silica_assistant.database import save_config
+                                        save_config("gemini_api_key", key)
+                                    except Exception:
+                                        pass
                                     logger.info("Auto-loaded Gemini API key from SilicaAssistant/local.properties")
                                 break
             except Exception:
                 pass
+
+        # Screen awareness service (after config is loaded)
+        self.awareness_signal = AwarenessSignal()
+        self.awareness_service = ScreenAwarenessService(
+            config=self.config, signal=self.awareness_signal,
+            personality=self.personality, drive_system=self.drive_system
+        )
+        self.awareness_signal.object_found.connect(self._on_awareness_object_found)
+        self.awareness_signal.commentary_needed.connect(self._on_awareness_commentary)
 
         # Streaming wake word listener (always-on mic, VAD-based)
         self.listener = StreamingListener(wake_word=self.config.get("assistant_name", "Silica"))
@@ -148,6 +164,7 @@ class MainWindow(QMainWindow):
         self.signals.navigate.connect(self._navigate_to)
         self.signals.overlay_state.connect(self._toggle_overlay)
         self.signals.overlay_bubble.connect(self._on_overlay_bubble)
+        self.signals.overlay_bubble_styled.connect(self._on_overlay_bubble_styled)
         self.signals.screen_capture.connect(self._on_screen_capture_request)
         self.signals.game_comment.connect(self._on_game_comment_request)
         self.event_bus.on_bubble = self._on_bubble_event
@@ -704,10 +721,36 @@ class MainWindow(QMainWindow):
         """Block auto-comments and overlay output for N seconds."""
         self._comment_cooldown_until = time.time() + seconds
 
-    def _shorten(self, text: str, max_chars: int = 130) -> str:
+    def _shorten(self, text: str, max_chars: int = 200) -> str:
         if len(text) <= max_chars:
             return text
         return text[:max_chars].rsplit(' ', 1)[0] + '...'
+
+    def _strip_markdown(self, text: str) -> str:
+        """Strip *bold* markdown from LLM output. Bubble is already bold+colored."""
+        import re
+        return re.sub(r'\*([^*]+)\*', r'\1', text)
+
+    def _limit_kaomoji(self, text: str) -> str:
+        """Limit kaomoji to max 1 per output. Remove extras."""
+        import re
+        kaomoji_pattern = re.compile(
+            r'[\(（][^)\)（）]{0,8}[)）]'
+            r'|[╯╰┳┻━┯┯├┤┘┌┐└raquo«〈〉】「」【〔〕〈〉《》〈〉〈〉]'
+            r'|[¯\\]/[_¯\\]'
+            r'|[◕‿◕◠◡╥tearDown∩∪≈∴∵]'
+            r'|(?:[oxX0OПп][._-]?[)(\[\]{}]|[)(\[\]{}][._-]?[oxX0OПп])'
+            r'|(?:>|<|;|=)-*(?:D|d|P|p|/|\\|_|O|o|0)'
+            r'|(?:XD|xD|XD|Pp|PP|TT|DD)'
+            r'|\b[.][_.,]{2,}\b'
+        )
+        matches = list(kaomoji_pattern.finditer(text))
+        if len(matches) <= 1:
+            return text
+        result = text
+        for m in reversed(matches[1:]):
+            result = result[:m.start()] + result[m.end():]
+        return result.strip()
 
     def _on_bubble(self, message: str):
         """Handle bubble message from signal."""
@@ -716,23 +759,40 @@ class MainWindow(QMainWindow):
         self._set_cooldown(5.0)
 
     def _parse_and_move_overlay(self, text: str) -> tuple[str, bool]:
-        """Parse #POS: tag from text, move overlay to position.
+        """Parse #POS: or #XY: tag from text, move overlay to position.
         Returns: (clean_text, moved)
         """
         if not text or not self.overlay_window:
             return text, False
-        if "#POS:" not in text:
-            return text, False
-        try:
-            pos_part, clean = text.split("|", 1)
-            pos_str = pos_part.replace("#POS:", "").strip().lower()
-            clean = clean.strip()
-            if not clean:
+        if "#POS:" in text:
+            try:
+                pos_part, clean = text.split("|", 1)
+                pos_str = pos_part.replace("#POS:", "").strip().lower()
+                clean = clean.strip()
+                if not clean:
+                    return text, False
+                self._move_overlay_to_position(pos_str)
+                return clean, True
+            except Exception:
                 return text, False
-            self._move_overlay_to_position(pos_str)
-            return clean, True
-        except Exception:
-            return text, False
+        if "#XY:" in text:
+            try:
+                coord_part, clean = text.split("|", 1)
+                coord_str = coord_part.replace("#XY:", "").strip()
+                clean = clean.strip()
+                if not clean:
+                    return text, False
+                parts = coord_str.split(",")
+                if len(parts) == 2:
+                    x_pct = float(parts[0].strip()) / 100.0
+                    y_pct = float(parts[1].strip()) / 100.0
+                    x_pct = max(0.0, min(1.0, x_pct))
+                    y_pct = max(0.0, min(1.0, y_pct))
+                    self.overlay_window.move_to_coordinate(x_pct, y_pct)
+                    return clean, True
+            except Exception:
+                return text, False
+        return text, False
 
     def _move_overlay_to_position(self, pos_str: str):
         """Move overlay to screen position based on position string."""
@@ -770,7 +830,9 @@ class MainWindow(QMainWindow):
             self.overlay_window.move_overlay(x, y)
 
     def _on_overlay_bubble(self, text: str):
+        text = self._strip_markdown(text)
         text = self._shorten(text)
+        text = self._limit_kaomoji(text)
         if not self.overlay_window:
             self._toggle_overlay(True)
         if self.overlay_window:
@@ -778,6 +840,21 @@ class MainWindow(QMainWindow):
             clean_text, moved = self._parse_and_move_overlay(text)
             self._apply_reply_expression(clean_text)
             self.overlay_window.show_bubble(clean_text)
+            self._set_cooldown(5.0)
+        else:
+            self.signals.bubble.emit(text)
+
+    def _on_overlay_bubble_styled(self, text: str, style: str):
+        text = self._strip_markdown(text)
+        text = self._shorten(text)
+        text = self._limit_kaomoji(text)
+        if not self.overlay_window:
+            self._toggle_overlay(True)
+        if self.overlay_window:
+            self.overlay_window.show()
+            clean_text, moved = self._parse_and_move_overlay(text)
+            self._apply_reply_expression(clean_text)
+            self.overlay_window.show_bubble(clean_text, style=style)
             self._set_cooldown(5.0)
         else:
             self.signals.bubble.emit(text)
@@ -917,14 +994,7 @@ class MainWindow(QMainWindow):
             if context:
                 ctx += f" | User: {context}"
             
-            # Try direct Gemini API first
-            reply = None
-            if self.llm_client.config.get("gemini_api_key"):
-                reply = self.llm_client.generate_screen_comment_direct(ctx, b64)
-            
-            # Fallback to regular method
-            if not reply:
-                reply = self.llm_client.generate_game_comment(ctx, image_base64=b64)
+            reply = self.llm_client.generate_game_comment(ctx, image_base64=b64)
             
             if reply:
                 logger.info("[TIER-1] berhasil: %s", reply[:80])
@@ -965,6 +1035,40 @@ class MainWindow(QMainWindow):
     def _on_wake_error(self, error: str):
         logger.warning(f"Wake word listener error: {error}")
 
+    def _on_awareness_object_found(self, obj: dict):
+        """Handle interesting object found by awareness service."""
+        if not self.overlay_window or not self.overlay_window.isVisible():
+            return
+        name = obj.get("name", "unknown")
+        score = obj.get("interest_score", 0)
+        logger.info("[AWARENESS] Object found: %s (score=%.2f)", name, score)
+        self.drive_system.trigger("interesting_object", intensity=score)
+        x_pct = obj.get("cx", 0.5)
+        y_pct = obj.get("cy", 0.5) - 0.1
+        y_pct = max(0.0, min(0.9, y_pct))
+        self.overlay_window.move_to_coordinate(x_pct, y_pct)
+
+    def _on_awareness_commentary(self, context_text: str, obj: dict):
+        """Generate and display awareness commentary."""
+        if not self.overlay_window or not self.overlay_window.isVisible():
+            return
+        now = time.time()
+        if now < self._comment_cooldown_until:
+            return
+        if not self.llm_client:
+            return
+        def _generate():
+            try:
+                if self.overlay_window:
+                    self.overlay_window.show_thinking("Mmm...", style="thinking")
+                reply = self.llm_client.generate_awareness_comment(context_text)
+                if reply:
+                    self.drive_system.trigger("memory_recall" if obj.get("is_known") else "scene_change")
+                    self.signals.overlay_bubble_styled.emit(reply, "awareness")
+            except Exception as e:
+                logger.error("[AWARENESS] Commentary error: %s", e)
+        threading.Thread(target=_generate, daemon=True).start()
+
     def play_sound(self, name: str):
         self.sound_manager.play(name)
 
@@ -976,11 +1080,12 @@ class MainWindow(QMainWindow):
             else:
                 self.overlay_window.show()
             self._auto_comment_timer.start()
-            # Don't auto-start listener - let user tap to listen
+            self.awareness_service.start()
         else:
             if self.overlay_window:
                 self.overlay_window.hide()
             self._auto_comment_timer.stop()
+            self.awareness_service.stop()
             self._stop_listener()
 
     def _get_overlay_service(self):

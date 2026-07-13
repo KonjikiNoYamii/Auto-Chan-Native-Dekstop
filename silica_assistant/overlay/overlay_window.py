@@ -1,7 +1,8 @@
+import re
 import time
 
-from PySide6.QtCore import Qt, QTimer, QPoint, QPropertyAnimation, QEasingCurve
-from PySide6.QtGui import QPainter, QColor, QBitmap, QPixmap, QPolygon, QFont
+from PySide6.QtCore import Qt, QTimer, QPoint, QPropertyAnimation, QEasingCurve, Property
+from PySide6.QtGui import QPainter, QColor, QBitmap, QPixmap, QPolygon, QFont, QFontMetrics
 from PySide6.QtWidgets import QApplication, QLabel, QWidget, QMenu, QGraphicsOpacityEffect
 
 from silica_assistant.overlay.waifu_state import WaifuState
@@ -15,6 +16,39 @@ CHAR_OPACITY_TALK = 1.0
 CHAR_OPACITY_IDLE = 0.08
 IDLE_TIMEOUT_MS = 120_000
 
+BUBBLE_STYLES = {
+    "default": {
+        "bg": "rgba(26, 10, 46, 240)",
+        "color": "#FFD700",
+        "border": "rgba(218, 165, 32, 220)",
+    },
+    "awareness": {
+        "bg": "rgba(20, 30, 60, 240)",
+        "color": "#87CEEB",
+        "border": "rgba(100, 149, 237, 220)",
+    },
+    "error": {
+        "bg": "rgba(60, 15, 15, 240)",
+        "color": "#FF6B6B",
+        "border": "rgba(200, 80, 80, 220)",
+    },
+    "success": {
+        "bg": "rgba(15, 40, 20, 240)",
+        "color": "#90EE90",
+        "border": "rgba(80, 180, 100, 220)",
+    },
+    "thinking": {
+        "bg": "rgba(30, 30, 40, 220)",
+        "color": "#B0B0B0",
+        "border": "rgba(120, 120, 140, 200)",
+    },
+}
+
+BUBBLE_MIN_W = 160
+BUBBLE_MAX_W = 380
+BUBBLE_PAD_X = 36
+BUBBLE_PAD_Y = 28
+
 
 class OverlayWindow(QWidget):
     def __init__(self, main_window=None):
@@ -25,6 +59,7 @@ class OverlayWindow(QWidget):
         self._bubble_text = ""
         self._bubble_persistent = False
         self._bubble_active = False
+        self._bubble_style = "default"
         self._is_moving = False
         self._long_press_triggered = False
         self._press_pos = None
@@ -35,6 +70,8 @@ class OverlayWindow(QWidget):
         self._tap_count = 0
         self._thinking_active = False
         self._thinking_base_text = ""
+        self._bubble_anim = None
+        self._char_anim = None
 
         self.expression_ctrl = WaifuExpressionController()
         self.state_mgr = WaifuStateManager()
@@ -60,8 +97,6 @@ class OverlayWindow(QWidget):
         self._target_x = self._display_w - self.width()
         self._target_y = self._display_h - self.height()
         self.move(self._target_x, self._target_y)
-
-        # Expression langsung trigger dari state_mgr listener (lambda sudah di-register di atas)
 
         self._double_tap_timer = QTimer(self)
         self._double_tap_timer.setSingleShot(True)
@@ -121,7 +156,6 @@ class OverlayWindow(QWidget):
         pix_h = self._current_pixmap.height()
 
         self._bubble_extra = 300
-
         self._char_x = self._bubble_extra
         self._char_y = 80
 
@@ -133,22 +167,17 @@ class OverlayWindow(QWidget):
 
         self.bubble_label = QLabel(self)
         self.bubble_label.setObjectName("bubbleText")
-        self.bubble_label.setStyleSheet("""
-            QLabel {
-                background-color: rgba(26, 10, 46, 240);
-                color: #FFD700;
-                border: 2px solid rgba(218, 165, 32, 220);
-                border-radius: 12px;
-                padding: 14px 18px;
-                font-size: 16px;
-                font-weight: bold;
-            }
-        """)
+        self._apply_bubble_style("default")
         self.bubble_label.setWordWrap(True)
         self.bubble_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.bubble_label.setMaximumWidth(340)
+        self.bubble_label.setMinimumWidth(BUBBLE_MIN_W)
+        self.bubble_label.setMaximumWidth(BUBBLE_MAX_W)
         self.bubble_label.adjustSize()
         self.bubble_label.hide()
+
+        self._bubble_opacity = QGraphicsOpacityEffect()
+        self._bubble_opacity.setOpacity(1.0)
+        self.bubble_label.setGraphicsEffect(self._bubble_opacity)
 
         self.bubble_pointer = QLabel(self)
         self.bubble_pointer.setObjectName("bubblePointer")
@@ -174,13 +203,46 @@ class OverlayWindow(QWidget):
         self.char_label.move(self._char_x, self._char_y)
 
         self._char_opacity = CHAR_OPACITY
-        self._opacity_effect = QGraphicsOpacityEffect()
-        self._opacity_effect.setOpacity(CHAR_OPACITY)
-        self.char_label.setGraphicsEffect(self._opacity_effect)
+        self._char_opacity_effect = QGraphicsOpacityEffect()
+        self._char_opacity_effect.setOpacity(CHAR_OPACITY)
+        self.char_label.setGraphicsEffect(self._char_opacity_effect)
 
         self.bubble_label.raise_()
-
         self._apply_mask()
+
+    def _apply_bubble_style(self, style_name: str):
+        s = BUBBLE_STYLES.get(style_name, BUBBLE_STYLES["default"])
+        self.bubble_label.setStyleSheet(f"""
+            QLabel {{
+                background-color: {s['bg']};
+                color: {s['color']};
+                border: 2px solid {s['border']};
+                border-radius: 12px;
+                padding: 14px 18px;
+                font-size: 15px;
+                font-weight: bold;
+            }}
+        """)
+
+    def _calc_dynamic_width(self, text: str) -> int:
+        fm = QFontMetrics(self.bubble_label.font())
+        text_w = fm.horizontalAdvance(text) + BUBBLE_PAD_X
+        return max(BUBBLE_MIN_W, min(BUBBLE_MAX_W, int(text_w)))
+
+    def _calc_adaptive_duration(self, text: str) -> int:
+        words = text.split()
+        word_count = len(words)
+        base_ms = word_count * 700
+        q_count = text.count('?') * 1000
+        excl_count = text.count('!') * 500
+        return max(3500, min(15000, base_ms + q_count + excl_count + 2000))
+
+    def _apply_rich_formatting(self, text: str) -> str:
+        s = BUBBLE_STYLES.get(self._bubble_style, BUBBLE_STYLES["default"])
+        color = s["color"]
+        text = re.sub(r'(\b\d+[\.,]?\d*\b)', rf'<span style="color:#FF6B6B">\1</span>', text)
+        text = re.sub(r'[*]([^*]+)[*]', rf'<span style="color:#FFD700;text-decoration:underline">\1</span>', text)
+        return text
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -191,7 +253,7 @@ class OverlayWindow(QWidget):
 
     def _set_char_opacity(self, value: float):
         self._char_opacity = value
-        self._opacity_effect.setOpacity(value)
+        self._char_opacity_effect.setOpacity(value)
 
     def _apply_expression_now(self):
         if not self.isVisible():
@@ -209,9 +271,9 @@ class OverlayWindow(QWidget):
                 self._char_anim.stop()
             except RuntimeError:
                 pass
-        anim = QPropertyAnimation(self._opacity_effect, b"opacity")
+        anim = QPropertyAnimation(self._char_opacity_effect, b"opacity")
         anim.setDuration(duration_ms)
-        anim.setStartValue(self._opacity_effect.opacity())
+        anim.setStartValue(self._char_opacity_effect.opacity())
         anim.setEndValue(target_alpha)
         anim.setEasingCurve(QEasingCurve.Type.Linear)
         if callback:
@@ -297,7 +359,7 @@ class OverlayWindow(QWidget):
         if not self.main:
             return
         self.state_mgr.set_surprise()
-        self.show_bubble("Melihat...")
+        self.show_bubble("Melihat...", style="thinking")
         self.main.play_sound("pop")
         if self.main.command_manager:
             from silica_assistant.core.actions.action import GameComment
@@ -330,15 +392,12 @@ class OverlayWindow(QWidget):
         self._target_y = target_y
 
     def _move_to_position(self, position: str):
-        """Move overlay to a screen position based on position keyword.
-        position: kiri, kanan, tengah, atas, bawah, kiri atas, kanan atas, kiri bawah, kanan bawah"""
         if not position:
             return
         pos = position.lower().strip()
-        
-        # Parse position keywords
-        h = "tengah"  # horizontal: kiri, kanan, tengah
-        v = "tengah"  # vertical: atas, bawah, tengah
+
+        h = "tengah"
+        v = "tengah"
         if "kiri" in pos:
             h = "kiri"
         elif "kanan" in pos:
@@ -347,28 +406,25 @@ class OverlayWindow(QWidget):
             v = "atas"
         elif "bawah" in pos:
             v = "bawah"
-        
-        # Calculate target coordinates
+
         margin = 20
         if h == "kiri":
             target_x = margin
         elif h == "kanan":
             target_x = self._display_w - self.width() - margin
-        else:  # tengah
+        else:
             target_x = (self._display_w - self.width()) // 2
-        
+
         if v == "atas":
             target_y = margin
         elif v == "bawah":
             target_y = self._display_h - self.height() - margin
-        else:  # tengah
+        else:
             target_y = (self._display_h - self.height()) // 2
-        
-        # Clamp to screen bounds
+
         target_x = max(margin, min(target_x, self._display_w - self.width() - margin))
         target_y = max(margin, min(target_y, self._display_h - self.height() - margin))
-        
-        # Animate
+
         anim = QPropertyAnimation(self, b"pos")
         anim.setDuration(300)
         anim.setStartValue(QPoint(self.x(), self.y()))
@@ -380,7 +436,6 @@ class OverlayWindow(QWidget):
         self._target_y = target_y
 
     def move_overlay(self, x: int, y: int):
-        """Move overlay to specific coordinates with animation."""
         anim = QPropertyAnimation(self, b"pos")
         anim.setDuration(300)
         anim.setStartValue(QPoint(self.x(), self.y()))
@@ -392,11 +447,26 @@ class OverlayWindow(QWidget):
         self._target_y = y
 
     def move_to_position(self, position: str):
-        """Move overlay to a screen position based on position keyword.
-        position: kiri, kanan, tengah, atas, bawah, kiri atas, kanan atas, kiri bawah, kanan bawah"""
         self._move_to_position(position)
 
-    def show_bubble(self, text: str, persistent: bool = False):
+    def move_to_coordinate(self, x_pct: float, y_pct: float):
+        margin = 10
+        ow, oh = self.width(), self.height()
+        target_x = int(x_pct * (self._display_w - ow))
+        target_y = int(y_pct * (self._display_h - oh))
+        target_x = max(margin, min(target_x, self._display_w - ow - margin))
+        target_y = max(margin, min(target_y, self._display_h - oh - margin))
+        anim = QPropertyAnimation(self, b"pos")
+        anim.setDuration(400)
+        anim.setStartValue(QPoint(self.x(), self.y()))
+        anim.setEndValue(QPoint(target_x, target_y))
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.start()
+        self._move_anim = anim
+        self._target_x = target_x
+        self._target_y = target_y
+
+    def show_bubble(self, text: str, persistent: bool = False, style: str = "default"):
         self._ellipsis_timer.stop()
         self._thinking_active = False
         self._typewriter_timer.stop()
@@ -404,52 +474,122 @@ class OverlayWindow(QWidget):
         self._bubble_text = text
         self._bubble_persistent = persistent
         self._bubble_active = True
+        self._bubble_style = style
+
+        self._apply_bubble_style(style)
+        self._apply_pointer_color(style)
 
         self._typewriter_idx = 0
         self._typewriter_full = text
 
         self.bubble_label.setText("")
+        self._position_bubble_now()
         self.bubble_label.show()
         self.bubble_pointer.show()
         self.char_label.raise_()
 
-        self._position_bubble_now()
+        self._bubble_opacity.setOpacity(0.0)
+        self._animate_bubble_in()
 
         self._set_char_opacity(CHAR_OPACITY_TALK)
         self._reset_idle()
 
-        if text:
-            self._typewriter_timer.start(25)
-        else:
+        if not text:
             self._typewriter_timer.stop()
+            return
+
+        if len(text) < 5:
+            self.bubble_label.setText(text)
+            self._position_bubble_now()
+            self._apply_mask()
+            if not self._bubble_persistent:
+                dur = self._calc_adaptive_duration(text)
+                self._bubble_timer.start(dur)
+        else:
+            self._typewriter_timer.start(20)
+
+    def _apply_pointer_color(self, style: str):
+        s = BUBBLE_STYLES.get(style, BUBBLE_STYLES["default"])
+        border_str = s["border"]
+        m = re.search(r'rgba?\((\d+),\s*(\d+),\s*(\d+)', border_str)
+        if m:
+            r, g, b = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            tri = QPixmap(12, 8)
+            tri.fill(Qt.transparent)
+            tp = QPainter(tri)
+            tp.setBrush(QColor(r, g, b, 220))
+            tp.setPen(Qt.NoPen)
+            tp.drawPolygon(QPolygon([QPoint(0, 0), QPoint(6, 8), QPoint(12, 0)]))
+            tp.end()
+            self.bubble_pointer.setPixmap(tri)
+
+    def _animate_bubble_in(self):
+        if self._bubble_anim:
+            try:
+                self._bubble_anim.stop()
+            except RuntimeError:
+                pass
+        anim = QPropertyAnimation(self._bubble_opacity, b"opacity")
+        anim.setDuration(200)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.start()
+        self._bubble_anim = anim
+
+    def _animate_bubble_out(self, callback=None):
+        if self._bubble_anim:
+            try:
+                self._bubble_anim.stop()
+            except RuntimeError:
+                pass
+        anim = QPropertyAnimation(self._bubble_opacity, b"opacity")
+        anim.setDuration(150)
+        anim.setStartValue(1.0)
+        anim.setEndValue(0.0)
+        anim.setEasingCurve(QEasingCurve.InCubic)
+        if callback:
+            anim.finished.connect(callback)
+        anim.start()
+        self._bubble_anim = anim
 
     def _position_bubble_now(self):
-        """Reposition bubble & pointer. Bubble grows upward, centered over the window."""
-        self.bubble_label.setFixedWidth(280)
+        text = self.bubble_label.text().strip()
+        if text:
+            bw = self._calc_dynamic_width(text)
+            self.bubble_label.setFixedWidth(bw)
+        else:
+            bw = BUBBLE_MIN_W
+            self.bubble_label.setFixedWidth(bw)
         self.bubble_label.adjustSize()
         bh = self.bubble_label.height()
-        ptr_h = 8
         bubble_bottom = self._char_y - 5
         bubble_y = bubble_bottom - bh
         if bubble_y < 2:
             bubble_y = 2
-        bw = 280
         bx = (self.width() - bw) // 2
         self.bubble_label.move(bx, bubble_y)
         self.bubble_pointer.move(bx + bw // 2 - 6, bubble_bottom)
         self._apply_mask()
 
-    def show_thinking(self, base_text: str = "Mmmm..."):
-        """Show animated ellipsis bubble — 'Mmmm...' → 'Mmmm....' → 'Mmmm.....' cycling."""
+    def show_thinking(self, base_text: str = "Mmmm...", style: str = "thinking"):
         self._ellipsis_timer.stop()
         self._typewriter_timer.stop()
         self._bubble_timer.stop()
         self._thinking_active = True
         self._thinking_base_text = base_text
+        self._bubble_style = style
         self._ellipsis_state = 0
+
+        self._apply_bubble_style(style)
+        self._apply_pointer_color(style)
+
         self.bubble_label.setText(base_text + ".")
         self._position_bubble_now()
+        self._bubble_opacity.setOpacity(0.0)
         self.bubble_label.show()
+        self.bubble_pointer.show()
+        self._animate_bubble_in()
         self._set_char_opacity(CHAR_OPACITY_TALK)
         self._apply_mask()
         self._reset_idle()
@@ -472,16 +612,26 @@ class OverlayWindow(QWidget):
             self._position_bubble_now()
             self._typewriter_idx = idx + 1
             ch = full[idx]
-            delay = 25
+            length = len(full)
+            if length > 40:
+                delay = 15
+            elif length > 15:
+                delay = 22
+            else:
+                delay = 30
             if ch in ".!?,":
-                delay = 150
+                delay = 120
             elif ch in ";:":
-                delay = 80
+                delay = 60
             self._typewriter_timer.start(delay)
         else:
             self._typewriter_timer.stop()
+            rich = self._apply_rich_formatting(full)
+            self.bubble_label.setText(rich)
+            self._position_bubble_now()
+            self._apply_mask()
             if not self._bubble_persistent:
-                duration = max(8000, len(full) * 200)
+                duration = self._calc_adaptive_duration(full)
                 self._bubble_timer.start(duration)
 
     def set_bubble_text(self, text: str):
@@ -494,14 +644,12 @@ class OverlayWindow(QWidget):
             self.bubble_label.show()
 
     def stream_token(self, token: str):
-        """Append a single token to the bubble (streaming from LLM)."""
         self.set_bubble_text(self._bubble_text + token)
 
     def finalize_stream(self, final_text: str):
-        """Called when streaming is done — schedule hide timer."""
         self.set_bubble_text(final_text)
         if not self._bubble_persistent:
-            duration = max(8000, len(final_text) * 200)
+            duration = self._calc_adaptive_duration(final_text)
             self._bubble_timer.start(duration)
 
     def _reset_idle(self):
@@ -519,7 +667,7 @@ class OverlayWindow(QWidget):
         self._thinking_active = False
         self._typewriter_timer.stop()
         self._bubble_timer.stop()
-        self._hide_bubble_now()
+        self._animate_bubble_out(callback=self._hide_bubble_now)
 
     def _hide_bubble_now(self):
         self._bubble_active = False
@@ -538,7 +686,7 @@ class OverlayWindow(QWidget):
             greet = "Selamat sore"
         else:
             greet = "Selamat malam"
-        self.show_bubble(f"{greet}~ Hmph. Ada perlu apa? ( -_ -)")
+        self.show_bubble(f"{greet}~ Hmph. Ada perlu apa?")
         QTimer.singleShot(5000, self._hide_bubble)
 
     def contextMenuEvent(self, event):
