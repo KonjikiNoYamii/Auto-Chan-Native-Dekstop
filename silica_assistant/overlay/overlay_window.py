@@ -139,8 +139,10 @@ class OverlayWindow(QWidget):
             if bl.text().strip():
                 path = QPainterPath()
                 r = 12
-                bw, bh = bl.width(), bl.height()
-                bx, by = bl.x(), bl.y()
+                bw = bl.width() + 12
+                bh = bl.height() + 12
+                bx = bl.x() - 6
+                by = bl.y() - 6
                 path.addRoundedRect(bx, by, bw, bh, r, r)
                 p.setClipPath(path)
                 p.fillRect(bx, by, bw, bh, Qt.color1)
@@ -224,9 +226,13 @@ class OverlayWindow(QWidget):
             }}
         """)
 
+    @staticmethod
+    def _strip_html(text: str) -> str:
+        return re.sub(r'<[^>]+>', '', text)
+
     def _calc_dynamic_width(self, text: str) -> int:
         fm = QFontMetrics(self.bubble_label.font())
-        text_w = fm.horizontalAdvance(text) + BUBBLE_PAD_X
+        text_w = fm.horizontalAdvance(self._strip_html(text)) + BUBBLE_PAD_X
         return max(BUBBLE_MIN_W, min(BUBBLE_MAX_W, int(text_w)))
 
     def _calc_adaptive_duration(self, text: str) -> int:
@@ -555,14 +561,19 @@ class OverlayWindow(QWidget):
 
     def _position_bubble_now(self):
         text = self.bubble_label.text().strip()
-        if text:
-            bw = self._calc_dynamic_width(text)
-            self.bubble_label.setFixedWidth(bw)
+        plain = self._strip_html(text)
+        if plain:
+            bw = self._calc_dynamic_width(plain)
         else:
             bw = BUBBLE_MIN_W
-            self.bubble_label.setFixedWidth(bw)
-        self.bubble_label.adjustSize()
-        bh = self.bubble_label.height()
+        self.bubble_label.setFixedWidth(bw)
+
+        fm = QFontMetrics(self.bubble_label.font())
+        content_w = max(1, bw - BUBBLE_PAD_X)
+        rect = fm.boundingRect(0, 0, content_w, 10000, Qt.TextWordWrap, plain)
+        bh = max(40, rect.height() + BUBBLE_PAD_Y + 10)
+        self.bubble_label.setFixedHeight(bh)
+
         bubble_bottom = self._char_y - 5
         bubble_y = bubble_bottom - bh
         if bubble_y < 2:
