@@ -1,5 +1,6 @@
 package com.goldendarkness.phonemic
 
+import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -16,8 +17,13 @@ class WebSocketClient(
     private val onDisconnected: (String) -> Unit,
     private val onError: (String) -> Unit
 ) {
+    companion object {
+        private const val TAG = "WebSocketClient"
+    }
+
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
         .build()
 
     private var webSocket: WebSocket? = null
@@ -26,13 +32,17 @@ class WebSocketClient(
     val isConnected: Boolean get() = connected
 
     fun connect() {
+        // OkHttp requires http:// or https:// for WebSocket upgrade
+        val url = "http://$host:$port/"
+        Log.d(TAG, "Connecting to $url")
         val request = Request.Builder()
-            .url("ws://$host:$port/audio")
+            .url(url)
             .build()
 
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 connected = true
+                Log.i(TAG, "Connected to $host:$port")
                 onConnected()
             }
 
@@ -53,7 +63,9 @@ class WebSocketClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 connected = false
-                onError("Error: ${t.message}")
+                val msg = "Connection failed: ${t.message ?: "unknown error"}"
+                Log.e(TAG, msg)
+                onError(msg)
             }
         })
     }

@@ -7,8 +7,13 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Bundle
 import android.os.IBinder
+import android.text.method.PasswordTransformationMethod
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -29,8 +34,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var connectBtn: Button
     private lateinit var disconnectBtn: Button
     private lateinit var statusText: TextView
+    private lateinit var statusDot: TextView
     private lateinit var volumeBar: ProgressBar
-    private lateinit var volumeLabel: TextView
+    private lateinit var errorText: TextView
+    private lateinit var helpText: TextView
 
     private var audioService: AudioCaptureService? = null
     private var bound = false
@@ -42,7 +49,6 @@ class MainActivity : AppCompatActivity() {
             bound = true
             setupServiceCallbacks()
         }
-
         override fun onServiceDisconnected(name: ComponentName) {
             audioService = null
             bound = false
@@ -52,138 +58,242 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Build UI programmatically (no XML dependency issues)
-        val rootLayout = LinearLayout(this).apply {
+        val dp = { value: Int -> TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt() }
+        val pad = dp(24)
+
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 48, 48, 48)
-            setBackgroundColor(Color.parseColor("#1A1A2E"))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.MATCH_PARENT
-            )
+            setPadding(pad, dp(40), pad, pad)
+            setBackgroundColor(Color.parseColor("#121212"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT)
         }
 
-        // Title
-        val titleText = TextView(this).apply {
+        // ── Header ──
+        root.addView(TextView(this).apply {
             text = "PhoneMic"
+            setTextColor(Color.WHITE)
             textSize = 28f
-            setTextColor(Color.WHITE)
-            setPadding(0, 0, 0, 32)
-        }
-        rootLayout.addView(titleText)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        root.addView(TextView(this).apply {
+            text = "Jadikan HP sebagai microphone PC"
+            setTextColor(Color.parseColor("#888888"))
+            textSize = 14f
+            setPadding(0, dp(4), 0, dp(24))
+        })
 
-        // IP input
-        ipInput = EditText(this).apply {
-            hint = "PC IP (e.g. 192.168.1.42)"
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-            setBackgroundColor(Color.parseColor("#2A2A4E"))
-            setPadding(24, 16, 24, 16)
-            textSize = 16f
+        // ── Status Card ──
+        val statusCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            setBackgroundColor(Color.parseColor("#1E1E2E"))
+            val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            params.bottomMargin = dp(16)
+            layoutParams = params
         }
-        rootLayout.addView(ipInput)
 
-        // Port input
-        portInput = EditText(this).apply {
-            hint = "Port (default: 8765)"
-            setText("8765")
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.GRAY)
-            setBackgroundColor(Color.parseColor("#2A2A4E"))
-            setPadding(24, 16, 24, 16)
-            textSize = 16f
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        rootLayout.addView(portInput)
 
-        // Connect button
-        connectBtn = Button(this).apply {
-            text = "Connect"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#4CAF50"))
-            setPadding(24, 16, 24, 16)
+        statusDot = TextView(this).apply {
+            text = "\u25CF"
+            setTextColor(Color.parseColor("#555555"))
+            textSize = 24f
+            setPadding(0, 0, dp(12), 0)
         }
-        connectBtn.setOnClickListener { onConnect() }
-        rootLayout.addView(connectBtn)
+        statusRow.addView(statusDot)
 
-        // Disconnect button
-        disconnectBtn = Button(this).apply {
-            text = "Disconnect"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#F44336"))
-            setPadding(24, 16, 24, 16)
-            isEnabled = false
-        }
-        disconnectBtn.setOnClickListener { onDisconnect() }
-        rootLayout.addView(disconnectBtn)
-
-        // Status
         statusText = TextView(this).apply {
-            text = "Status: Disconnected"
-            setTextColor(Color.GRAY)
+            text = "Disconnected"
+            setTextColor(Color.parseColor("#666666"))
             textSize = 18f
-            setPadding(0, 32, 0, 8)
+            typeface = Typeface.DEFAULT_BOLD
         }
-        rootLayout.addView(statusText)
+        statusRow.addView(statusText)
+        statusCard.addView(statusRow)
 
-        // Volume bar
         volumeBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
-            setPadding(0, 16, 0, 0)
+            val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(4))
+            params.topMargin = dp(12)
+            layoutParams = params
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#4CAF50"))
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#2A2A3E"))
         }
-        rootLayout.addView(volumeBar)
+        statusCard.addView(volumeBar)
 
-        volumeLabel = TextView(this).apply {
-            text = "Volume: 0%"
-            setTextColor(Color.GRAY)
-            textSize = 14f
+        errorText = TextView(this).apply {
+            setTextColor(Color.parseColor("#F44336"))
+            textSize = 13f
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
         }
-        rootLayout.addView(volumeLabel)
+        statusCard.addView(errorText)
 
-        setContentView(rootLayout)
+        root.addView(statusCard)
 
-        // Request permissions
+        // ── Server IP Card ──
+        val ipCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            setBackgroundColor(Color.parseColor("#1E1E2E"))
+            val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            params.bottomMargin = dp(16)
+            layoutParams = params
+        }
+
+        ipCard.addView(TextView(this).apply {
+            text = "Server"
+            setTextColor(Color.parseColor("#DAA520"))
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, dp(12))
+        })
+
+        // IP row
+        val ipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        ipRow.addView(TextView(this).apply {
+            text = "IP:  "
+            setTextColor(Color.parseColor("#999999"))
+            textSize = 15f
+        })
+        ipInput = EditText(this).apply {
+            hint = "192.168.x.x"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#555555"))
+            setBackgroundColor(Color.parseColor("#2A2A3E"))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            textSize = 15f
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+        }
+        ipInput.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        ipRow.addView(ipInput)
+        ipCard.addView(ipRow)
+
+        // Port row
+        val portRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            params.topMargin = dp(8)
+            layoutParams = params
+        }
+        portRow.addView(TextView(this).apply {
+            text = "Port: "
+            setTextColor(Color.parseColor("#999999"))
+            textSize = 15f
+        })
+        portInput = EditText(this).apply {
+            setText("8765")
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#2A2A3E"))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            textSize = 15f
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        portInput.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        portRow.addView(portInput)
+        ipCard.addView(portRow)
+
+        root.addView(ipCard)
+
+        // ── Buttons ──
+        connectBtn = Button(this).apply {
+            text = "CONNECT"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#4CAF50"))
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52))
+            params.bottomMargin = dp(8)
+            layoutParams = params
+        }
+        connectBtn.setOnClickListener { onConnect() }
+        root.addView(connectBtn)
+
+        disconnectBtn = Button(this).apply {
+            text = "DISCONNECT"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#F44336"))
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            isEnabled = false
+            val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52))
+            layoutParams = params
+        }
+        disconnectBtn.setOnClickListener { onDisconnect() }
+        root.addView(disconnectBtn)
+
+        // ── Help ──
+        helpText = TextView(this).apply {
+            text = "1. Tekan Start di PC\n2. Ketik IP PC di atas\n3. Tekan Connect\n4. Bicara!"
+            setTextColor(Color.parseColor("#666666"))
+            textSize = 13f
+            setPadding(0, dp(24), 0, 0)
+        }
+        root.addView(helpText)
+
+        setContentView(root)
+
         requestPermissions()
-
-        // Start service
-        Intent(this, AudioCaptureService::class.java).also { intent ->
-            startForegroundService(intent)
-        }
+        Intent(this, AudioCaptureService::class.java).also { startForegroundService(it) }
         bindService(Intent(this, AudioCaptureService::class.java), connection, Context.BIND_AUTO_CREATE)
     }
 
     override fun onDestroy() {
-        if (bound) {
-            unbindService(connection)
-            bound = false
-        }
+        if (bound) { unbindService(connection); bound = false }
         super.onDestroy()
     }
 
     private fun setupServiceCallbacks() {
         audioService?.onStatusChanged = { status ->
             runOnUiThread {
-                statusText.text = "Status: $status"
-                statusText.setTextColor(
-                    if (status.startsWith("Connected") || status.startsWith("Capturing"))
-                        Color.parseColor("#4CAF50")
-                    else Color.GRAY
-                )
+                when {
+                    status.startsWith("Streaming") || status.startsWith("Connected") -> {
+                        statusDot.setTextColor(Color.parseColor("#4CAF50"))
+                        statusText.text = status
+                        statusText.setTextColor(Color.parseColor("#4CAF50"))
+                        errorText.visibility = View.GONE
+                    }
+                    status.startsWith("Initializing") || status.startsWith("Connecting") -> {
+                        statusDot.setTextColor(Color.parseColor("#FFC107"))
+                        statusText.text = status
+                        statusText.setTextColor(Color.parseColor("#FFC107"))
+                        errorText.visibility = View.GONE
+                    }
+                    else -> {
+                        statusDot.setTextColor(Color.parseColor("#555555"))
+                        statusText.text = status
+                        statusText.setTextColor(Color.parseColor("#666666"))
+                    }
+                }
             }
         }
 
         audioService?.onVolumeChanged = { volume ->
             runOnUiThread {
-                val percent = (volume * 100).toInt().coerceIn(0, 100)
+                val percent = (volume * 300).toInt().coerceIn(0, 100)
                 volumeBar.progress = percent
-                volumeLabel.text = "Volume: $percent%"
             }
         }
 
         audioService?.onError = { error ->
             runOnUiThread {
-                statusText.text = "Error: $error"
-                statusText.setTextColor(Color.RED)
+                errorText.text = error
+                errorText.visibility = View.VISIBLE
+                statusDot.setTextColor(Color.parseColor("#F44336"))
+                statusText.text = "Error"
+                statusText.setTextColor(Color.parseColor("#F44336"))
+                connectBtn.isEnabled = true
+                disconnectBtn.isEnabled = false
             }
         }
     }
@@ -197,6 +307,10 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        errorText.visibility = View.GONE
+        statusDot.setTextColor(Color.parseColor("#FFC107"))
+        statusText.text = "Connecting..."
+        statusText.setTextColor(Color.parseColor("#FFC107"))
         connectBtn.isEnabled = false
         disconnectBtn.isEnabled = true
         audioService?.startCapture(ip, port)
@@ -206,35 +320,32 @@ class MainActivity : AppCompatActivity() {
         audioService?.stopCapture()
         connectBtn.isEnabled = true
         disconnectBtn.isEnabled = false
+        statusDot.setTextColor(Color.parseColor("#555555"))
+        statusText.text = "Disconnected"
+        statusText.setTextColor(Color.parseColor("#666666"))
+        volumeBar.progress = 0
     }
 
     private fun requestPermissions() {
-        val permissions = mutableListOf(
-            Manifest.permission.RECORD_AUDIO
-        )
-
+        val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             permissions.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-
         val needed = permissions.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
-
         if (needed.isNotEmpty()) {
             ActivityCompat.requestPermissions(this, needed.toTypedArray(), PERMISSION_REQUEST)
         }
     }
 
-    override fun onRequestPermissionsResult(
-        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
-    ) {
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == PERMISSION_REQUEST) {
             val denied = permissions.zip(grantResults.toList()).filter { it.second != PackageManager.PERMISSION_GRANTED }
             if (denied.isNotEmpty()) {
-                statusText.text = "Izin ditolak: ${denied.map { it.first }.joinToString()}"
-                statusText.setTextColor(Color.RED)
+                errorText.text = "Izin ditolak: ${denied.map { it.first }.joinToString()}"
+                errorText.visibility = View.VISIBLE
             }
         }
     }
