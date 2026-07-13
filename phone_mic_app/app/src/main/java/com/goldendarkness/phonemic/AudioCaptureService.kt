@@ -13,6 +13,8 @@ import android.os.Binder
 import android.os.IBinder
 import android.util.Log
 import kotlinx.coroutines.*
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class AudioCaptureService : Service() {
 
@@ -31,6 +33,7 @@ class AudioCaptureService : Service() {
     private var captureJob: Job? = null
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    @Volatile
     var isCapturing: Boolean = false
         private set
 
@@ -66,42 +69,39 @@ class AudioCaptureService : Service() {
             return null
         }
 
-        // Align to frame boundary (2 bytes per sample for 16-bit)
         val frameSize = 2
         val bufferSize = ((minBuffer / frameSize) + 4) * frameSize * 2
 
-        // Try VOICE_COMMUNICATION first (hardware AEC), fallback to MIC
         val sources = intArrayOf(
             MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.MIC,
         )
 
         for (src in sources) {
-            val sourceName = if (src == MediaRecorder.AudioSource.VOICE_COMMUNICATION) "VOICE_COMMUNICATION" else "MIC"
+            val name = if (src == MediaRecorder.AudioSource.VOICE_COMMUNICATION) "VOICE_COMM" else "MIC"
             try {
-                Log.d(TAG, "Trying AudioRecord source=$sourceName bufferSize=$bufferSize")
+                Log.d(TAG, "Trying $name bufferSize=$bufferSize")
                 val record = AudioRecord(src, SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT, bufferSize)
                 if (record.state == AudioRecord.STATE_INITIALIZED) {
-                    Log.i(TAG, "AudioRecord initialized with $sourceName")
+                    Log.i(TAG, "AudioRecord OK: $name")
                     return record
                 }
-                Log.w(TAG, "AudioRecord $sourceName state=${record.state}, releasing")
+                Log.w(TAG, "$name init failed state=${record.state}")
                 record.release()
             } catch (e: Exception) {
-                Log.e(TAG, "AudioRecord $sourceName failed: ${e.message}")
+                Log.e(TAG, "$name exception: ${e.message}")
             }
         }
 
-        Log.e(TAG, "All AudioRecord sources failed")
+        Log.e(TAG, "All audio sources failed")
         return null
     }
 
     fun startCapture(host: String, port: Int) {
-        if (isCapturing) return
+        // Always clean up previous state first
+        cleanupCapture()
 
         onStatusChanged?.invoke("Initializing mic...")
-
-        // Android requires startForeground() within 5s of startForegroundService()
         startForeground(NOTIFICATION_ID, buildNotification("Connecting..."))
 
         try {
@@ -118,12 +118,20 @@ class AudioCaptureService : Service() {
                     onStatusChanged?.invoke("Connected to $host:$port")
                 },
                 onDisconnected = { reason ->
-                    onStatusChanged?.invoke("Disconnected: $reason")
-                    stopCapture()
+                    Log.w(TAG, "WebSocket disconnected: $reason")
+                    if (isCapturing) {
+                        onError?.invoke("Koneksi terputus: $reason")
+                        cleanupCapture()
+                        onStatusChanged?.invoke("Disconnected")
+                    }
                 },
                 onError = { error ->
-                    onError?.invoke(error)
-                    stopCapture()
+                    Log.e(TAG, "WebSocket error: $error")
+                    if (isCapturing) {
+                        onError?.invoke(error)
+                        cleanupCapture()
+                        onStatusChanged?.invoke("Connection failed")
+                    }
                 }
             )
 
@@ -132,17 +140,23 @@ class AudioCaptureService : Service() {
             audioRecord?.startRecording()
             if (audioRecord?.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 onError?.invoke("Gagal start recording")
-                stopCapture()
+                cleanupCapture()
                 return
             }
 
             isCapturing = true
 
             captureJob = serviceScope.launch {
-                // 20ms chunks: 320 samples * 2 bytes = 640 bytes
                 val buffer = ByteArray(640)
                 while (isActive && isCapturing) {
-                    val bytesRead = audioRecord?.read(buffer, 0, buffer.size) ?: -1
+                    val rec = audioRecord ?: break
+                    val bytesRead = try {
+                        rec.read(buffer, 0, buffer.size)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "AudioRecord.read exception: ${e.message}")
+                        -1
+                    }
+
                     if (bytesRead > 0) {
                         var sum = 0.0
                         for (i in 0 until bytesRead step 2) {
@@ -153,44 +167,53 @@ class AudioCaptureService : Service() {
                         withContext(Dispatchers.Main) {
                             onVolumeChanged?.invoke(rms)
                         }
-
                         val audioData = buffer.copyOf(bytesRead)
                         webSocketClient?.sendAudio(audioData)
                     } else if (bytesRead < 0) {
-                        Log.e(TAG, "AudioRecord.read error: $bytesRead")
-                        withContext(Dispatchers.Main) {
-                            onError?.invoke("Mic read error: $bytesRead")
+                        if (isCapturing) {
+                            Log.w(TAG, "AudioRecord.read returned $bytesRead, stopping")
                         }
                         break
                     }
                 }
+                Log.d(TAG, "Capture loop ended")
             }
 
             onStatusChanged?.invoke("Streaming...")
         } catch (e: SecurityException) {
             onError?.invoke("Izin RECORD_AUDIO belum diberikan")
+            cleanupCapture()
         } catch (e: Exception) {
             Log.e(TAG, "startCapture error", e)
             onError?.invoke("Error: ${e.message}")
+            cleanupCapture()
         }
     }
 
-    fun stopCapture() {
+    private fun cleanupCapture() {
         isCapturing = false
+
+        // Stop capture loop FIRST — let it finish reading
         captureJob?.cancel()
+        runBlocking {
+            try {
+                withTimeout(1000) { captureJob?.join() }
+            } catch (_: Exception) {}
+        }
         captureJob = null
 
-        try {
-            audioRecord?.stop()
-        } catch (_: Exception) {}
-        try {
-            audioRecord?.release()
-        } catch (_: Exception) {}
+        // Now safe to stop + release AudioRecord
+        try { audioRecord?.stop() } catch (_: Exception) {}
+        try { audioRecord?.release() } catch (_: Exception) {}
         audioRecord = null
 
+        // Disconnect WebSocket
         webSocketClient?.disconnect()
         webSocketClient = null
+    }
 
+    fun stopCapture() {
+        cleanupCapture()
         onStatusChanged?.invoke("Stopped")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -213,7 +236,6 @@ class AudioCaptureService : Service() {
         val pendingIntent = PendingIntent.getActivity(
             this, 0, intent, PendingIntent.FLAG_IMMUTABLE
         )
-
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("PhoneMic")
             .setContentText(text)
