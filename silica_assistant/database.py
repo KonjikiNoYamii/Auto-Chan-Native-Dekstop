@@ -95,6 +95,43 @@ def _init_db(conn: sqlite3.Connection):
             timestamp TEXT NOT NULL DEFAULT (datetime('now','localtime')),
             last_recalled TEXT
         );
+        CREATE TABLE IF NOT EXISTS screen_objects (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fingerprint TEXT UNIQUE NOT NULL,
+            object_type TEXT NOT NULL DEFAULT 'unknown',
+            name TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            first_seen TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            last_seen TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            observation_count INTEGER NOT NULL DEFAULT 1,
+            interest_score REAL NOT NULL DEFAULT 0.5,
+            game_context TEXT NOT NULL DEFAULT '',
+            properties TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE TABLE IF NOT EXISTS screen_observations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            object_id INTEGER NOT NULL,
+            scene_id INTEGER,
+            x REAL NOT NULL DEFAULT 0.0,
+            y REAL NOT NULL DEFAULT 0.0,
+            width REAL NOT NULL DEFAULT 0.0,
+            height REAL NOT NULL DEFAULT 0.0,
+            ai_comment TEXT NOT NULL DEFAULT '',
+            emotional_reaction TEXT NOT NULL DEFAULT '',
+            timestamp TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            FOREIGN KEY (object_id) REFERENCES screen_objects(id) ON DELETE CASCADE,
+            FOREIGN KEY (scene_id) REFERENCES screen_scenes(id) ON DELETE SET NULL
+        );
+        CREATE TABLE IF NOT EXISTS screen_scenes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_name TEXT NOT NULL DEFAULT '',
+            scene_type TEXT NOT NULL DEFAULT 'unknown',
+            fingerprint TEXT NOT NULL DEFAULT '',
+            first_seen TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            last_seen TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            stability_score REAL NOT NULL DEFAULT 0.5,
+            object_count INTEGER NOT NULL DEFAULT 0
+        );
         INSERT OR IGNORE INTO config (key, value) VALUES ('db_version', '1');
         INSERT OR IGNORE INTO gamification (id) VALUES (1);
     """)
@@ -374,5 +411,143 @@ def get_active_session() -> dict | None:
     conn = get_db()
     row = conn.execute("SELECT * FROM window_activity WHERE end_time IS NULL ORDER BY start_time DESC LIMIT 1").fetchone()
     return dict(row) if row else None
+
+
+# ─── Screen Object Awareness ────────────────────────────────────────────────
+
+@_with_lock
+def save_screen_object(fingerprint: str, object_type: str, name: str, description: str,
+                       game_context: str = "", properties: str = "{}") -> int:
+    conn = get_db()
+    cur = conn.execute("""
+        INSERT INTO screen_objects (fingerprint, object_type, name, description, game_context, properties)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(fingerprint) DO UPDATE SET
+            last_seen=datetime('now','localtime'),
+            observation_count=observation_count+1,
+            name=CASE WHEN excluded.name != '' THEN excluded.name ELSE name END,
+            description=CASE WHEN excluded.description != '' THEN excluded.description ELSE description END
+    """, (fingerprint, object_type, name, description, game_context, properties))
+    conn.commit()
+    row = conn.execute("SELECT id FROM screen_objects WHERE fingerprint=?", (fingerprint,)).fetchone()
+    return row["id"] if row else cur.lastrowid
+
+@_with_lock
+def get_screen_object_by_fingerprint(fingerprint: str) -> dict | None:
+    conn = get_db()
+    row = conn.execute("SELECT * FROM screen_objects WHERE fingerprint=?", (fingerprint,)).fetchone()
+    return dict(row) if row else None
+
+@_with_lock
+def update_object_interest(object_id: int, interest_score: float):
+    conn = get_db()
+    conn.execute(
+        "UPDATE screen_objects SET interest_score=?, last_seen=datetime('now','localtime') WHERE id=?",
+        (interest_score, object_id)
+    )
+    conn.commit()
+
+@_with_lock
+def get_recent_objects_by_game(game_context: str, limit: int = 20) -> list[dict]:
+    conn = get_db()
+    rows = conn.execute("""
+        SELECT * FROM screen_objects
+        WHERE game_context=? AND observation_count > 1
+        ORDER BY last_seen DESC LIMIT ?
+    """, (game_context, limit)).fetchall()
+    return [dict(r) for r in rows]
+
+@_with_lock
+def get_top_interesting_objects(limit: int = 10) -> list[dict]:
+    conn = get_db()
+    rows = conn.execute("""
+        SELECT * FROM screen_objects
+        WHERE observation_count > 1
+        ORDER BY interest_score DESC, last_seen DESC LIMIT ?
+    """, (limit,)).fetchall()
+    return [dict(r) for r in rows]
+
+@_with_lock
+def save_screen_observation(object_id: int, scene_id: int | None,
+                            x: float, y: float, width: float, height: float,
+                            ai_comment: str = "", emotional_reaction: str = "") -> int:
+    conn = get_db()
+    cur = conn.execute("""
+        INSERT INTO screen_observations (object_id, scene_id, x, y, width, height, ai_comment, emotional_reaction)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (object_id, scene_id, x, y, width, height, ai_comment, emotional_reaction))
+    conn.commit()
+    return cur.lastrowid
+
+@_with_lock
+def get_object_observations(object_id: int, limit: int = 10) -> list[dict]:
+    conn = get_db()
+    rows = conn.execute("""
+        SELECT * FROM screen_observations
+        WHERE object_id=?
+        ORDER BY timestamp DESC LIMIT ?
+    """, (object_id, limit)).fetchall()
+    return [dict(r) for r in rows]
+
+@_with_lock
+def get_recent_observations(limit: int = 20) -> list[dict]:
+    conn = get_db()
+    rows = conn.execute("""
+        SELECT so.*, sc.scene_type, sc.game_name
+        FROM screen_observations so
+        LEFT JOIN screen_scenes sc ON so.scene_id = sc.id
+        ORDER BY so.timestamp DESC LIMIT ?
+    """, (limit,)).fetchall()
+    return [dict(r) for r in rows]
+
+@_with_lock
+def save_or_get_scene(game_name: str, scene_type: str, fingerprint: str) -> int:
+    conn = get_db()
+    row = conn.execute(
+        "SELECT id FROM screen_scenes WHERE fingerprint=? AND game_name=?",
+        (fingerprint, game_name)
+    ).fetchone()
+    if row:
+        conn.execute(
+            "UPDATE screen_scenes SET last_seen=datetime('now','localtime'), stability_score=MIN(1.0, stability_score+0.1) WHERE id=?",
+            (row["id"],)
+        )
+        conn.commit()
+        return row["id"]
+    cur = conn.execute("""
+        INSERT INTO screen_scenes (game_name, scene_type, fingerprint)
+        VALUES (?, ?, ?)
+    """, (game_name, scene_type, fingerprint))
+    conn.commit()
+    return cur.lastrowid
+
+@_with_lock
+def update_scene_stability(scene_id: int, stability_delta: float):
+    conn = get_db()
+    conn.execute(
+        "UPDATE screen_scenes SET stability_score=MAX(0, MIN(1.0, stability_score+?)), last_seen=datetime('now','localtime') WHERE id=?",
+        (stability_delta, scene_id)
+    )
+    conn.commit()
+
+@_with_lock
+def get_stable_scenes(game_name: str, min_stability: float = 0.7) -> list[dict]:
+    conn = get_db()
+    rows = conn.execute("""
+        SELECT * FROM screen_scenes
+        WHERE game_name=? AND stability_score>=?
+        ORDER BY stability_score DESC, last_seen DESC
+    """, (game_name, min_stability)).fetchall()
+    return [dict(r) for r in rows]
+
+@_with_lock
+def decay_screen_objects(days: int = 30):
+    conn = get_db()
+    conn.execute("""
+        UPDATE screen_objects SET interest_score = MAX(0.1, interest_score - 0.05)
+        WHERE last_seen < datetime('now', '-' || ? || ' days')
+    """, (days,))
+    conn.execute("DELETE FROM screen_objects WHERE interest_score <= 0.1 AND last_seen < datetime('now', '-60 days')")
+    conn.commit()
 
 

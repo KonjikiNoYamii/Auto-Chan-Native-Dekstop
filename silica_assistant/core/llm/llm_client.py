@@ -470,6 +470,34 @@ class LlmClient:
         images = [image_base64] if image_base64 else None
         return self._chat_gemini_api_direct(messages, images)
 
+    def generate_awareness_comment(self, context_text: str) -> str | None:
+        """Generate memory-aware commentary for screen awareness feature.
+        Uses gemini-server (free) with rich context from object tracker."""
+        personality = self.config.get("personality_prompt", "")
+        state = self._build_state_context()
+        system_prompt = (
+            f"{personality}\n"
+            f"{state}\n"
+            f"Kamu lagi perhatiin layar user. Berikut konteks yang kamu lihat:\n"
+            f"{context_text}\n\n"
+            f"Tugas kamu:\n"
+            f"1. Komentari objek yang paling menarik perhatianmu\n"
+            f"2. Kalau objek itu sudah pernah kamu lihat SEBELUMNYA, ingat dan sebutkan!\n"
+            f"   Contoh: 'Oh, {self.config.get('assistant_name', 'Yami')} inget nih...'\n"
+            f"   atau 'Wah, ini udah keberapa kalinya aku lihat ini~'\n"
+            f"3. Kalau objek baru, komentari dengan reaksi natural\n"
+            f"4. WAJIB di awal respons, tulis koordinat objek dg format #XY:x%,y%|komentar\n"
+            f"   x dan y dalam persentase 0-100, posisi pojok kiri atas objek\n"
+            f"   Contoh: #XY:75%,30%|Wah build Firefly-nya udah jadi ternyata~\n"
+            f"5. MAKSIMAL 2 KALIMAT. Bahasa Indonesia santai, sesuai kepribadianmu.\n"
+            f"6. Jangan generik. Spesifik ke objek yang kamu lihat."
+        )
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": "Komentari apa yang menarik perhatianmu di layar ini."}
+        ]
+        return self.chat(messages)
+
     def classify_quest_difficulty(self, task: str) -> str | None:
         """Classify a quest task difficulty using the LLM."""
         prompt = (

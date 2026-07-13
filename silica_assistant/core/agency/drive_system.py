@@ -70,6 +70,17 @@ class DriveSystem:
         elif event == "resolve":
             self._add("affiliation", 15 * intensity)
 
+        elif event == "interesting_object":
+            self._add("curiosity", 12 * intensity)
+            self._add("affiliation", 5 * intensity)
+
+        elif event == "scene_change":
+            self._add("curiosity", 8 * intensity)
+
+        elif event == "memory_recall":
+            self._add("affiliation", 10 * intensity)
+            self._add("curiosity", 5 * intensity)
+
     def decay(self):
         now = time.time()
         if now - self._last_decay < DECAY_INTERVAL_SEC:
